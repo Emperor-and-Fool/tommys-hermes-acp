@@ -40,15 +40,22 @@ change nothing reachable there — 0.23.3 answers the wire from `GatewayACPAgent
 - `0003-acp-023x-session-catalog-hidden-title.patch`: the same three for 0.23.x — `ext_method` on
   `GatewayACPAgent` writing through `persistence.sessions.*`, and `catalog_with_hidden` beside
   Hermes' own `catalog_sessions` (`acp_adapter/catalog.py`, `acp_adapter/gateway_server.py`).
+  The two reads share one helper and differ on purpose: `catalog_sessions` keeps `session/list`'s
+  meaning (the editor's own threads, `acp`), while the panel's read also covers the conversations
+  Hermes Desktop began, so a chat is in the panel whichever surface it started on. Rows that are
+  not conversations — `oneshot` runs, `cron` turns — stay out of both.
 
 The symptom when the right set is missing, and the cause on 0.23.x, are in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Applying them
 
     cd ~/.hermes/hermes-agent                                                     # Windows: %LOCALAPPDATA%\hermes\hermes-agent
-    git apply --3way <this folder>/0003-acp-023x-session-catalog-hidden-title.patch   # 0.23.x
-    git apply --3way <this folder>/0001-acp-session-catalog-hidden-title.patch        # 0.22.x …
-    git apply --3way <this folder>/0002-acp-gateway-ext-methods.patch                 # … 0.22.5 and later
+    git apply <this folder>/0003-acp-023x-session-catalog-hidden-title.patch   # 0.23.x
+    git apply <this folder>/0001-acp-session-catalog-hidden-title.patch        # 0.22.x …
+    git apply <this folder>/0002-acp-gateway-ext-methods.patch                 # … 0.22.5 and later
+
+Without `--3way` on purpose: it implies `--index`, which leaves the patch staged in Hermes' own
+index (`M ` in the first column of `git status`). The extension applies the same way.
 
 ### Coming from 0.22 to 0.23
 
@@ -60,7 +67,7 @@ longer has. Every connect answers `Internal error`.
 
     cd ~/.hermes/hermes-agent                                   # Windows: %LOCALAPPDATA%\hermes\hermes-agent
     git checkout -- acp_adapter                                 # drop 0001 and 0002
-    git apply --3way <this folder>/0003-acp-023x-session-catalog-hidden-title.patch
+    git apply <this folder>/0003-acp-023x-session-catalog-hidden-title.patch
     git status --short acp_adapter                              # exactly two M lines
 
 Exactly two — `catalog.py` and `gateway_server.py`. A third (`server.py` or `session.py`) means the
@@ -70,7 +77,7 @@ Exactly two — `catalog.py` and `gateway_server.py`. A third (`server.py` or `s
 them. **Either answer is fine now.** The extension reads the checkout at the next connect; when the
 wrong set is in place it says so and offers **Patch**, which reverses `0001`+`0002` and applies
 `0003` with git. The manual steps stay as the fallback: reset the adapter with
-`git checkout -- acp_adapter`, apply `0003` alone with `git apply --3way`, and check that
+`git checkout -- acp_adapter`, apply `0003` alone with `git apply`, and check that
 `git status --short acp_adapter` shows exactly two `M` lines. If `0001`+`0002` stay on top of
 `0003`, their code takes over and every connect answers `Internal error` — the state the
 **Patch** button reports and repairs.

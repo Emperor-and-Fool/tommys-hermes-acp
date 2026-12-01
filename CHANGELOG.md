@@ -7,7 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Nothing yet.
+### Fixed
+
+- **The panel lists the conversations Hermes Desktop began.** The 0.23 patch's catalog read now
+  covers the editor's threads *and* desktop chats, so a chat appears whichever surface started it;
+  `session/list` keeps its own, narrower meaning for every other ACP client. Oneshot runs and cron
+  turns stay out of both — they are not conversations.
+- **A chat filed under the wrong surface is invisible to it.** Hermes labels a session by the
+  transport of its last turn, and a oneshot turn leaves `source='oneshot'` on a desktop chat, which
+  every listing then hides. Correcting that row's `source` brought the chat back; the panel's read
+  cannot invent the row.
 
 ## [2.6.3] - 2026-11-26
 
