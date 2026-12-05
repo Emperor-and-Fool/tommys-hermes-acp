@@ -173,7 +173,7 @@ export function init(): void {
                 break;
 
             case 'setOtherPaneLive':
-                messageActions.applyOtherPaneProfile(msg.profile, msg.live);
+                messageActions.applyOtherPaneProfile(msg.profile, msg.live, msg.parties);
                 break;
 
             case 'openProfilePicker':

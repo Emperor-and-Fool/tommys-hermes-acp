@@ -269,7 +269,7 @@ export class App implements vscode.WebviewViewProvider {
         otherPane: () => this._peers.otherPane(),
         loadRemote: (hermesSessionId, profile) => this._loadHistoryRemote(hermesSessionId, profile),
         onPicked: (pick) => { this._stageHistory(pick); },
-        onForwarded: (pick) => { this._forwardHistoryPick(pick); },
+        onForwarded: (pick, to) => { this._forwardHistoryPick(pick, to); },
         focusComposer: () => this._postMessage({ type: 'focusComposer' }),
         log: (line) => this._log(line),
     });
@@ -880,8 +880,8 @@ export class App implements vscode.WebviewViewProvider {
      * that pane's user delivers it. The ref travels as data, so the card draws its envelope rather
      * than reading a description of itself.
      */
-    private _forwardHistoryPick(pick: HistoryPick): void {
-        this.forwardMessage(undefined, undefined, pick.ref, historySliceBody(pick.ref, pick.messages));
+    private _forwardHistoryPick(pick: HistoryPick, to?: string): void {
+        this.forwardMessage(undefined, undefined, pick.ref, historySliceBody(pick.ref, pick.messages), to);
     }
 
     /**
@@ -1063,7 +1063,7 @@ export class App implements vscode.WebviewViewProvider {
             switchModel: (configId, valueId) => this._models.switchModel(configId, valueId),
             syncModels: () => this._models.sync(),
             postProfileList: () => this._profiles.postList(),
-            forwardMessage: (text, sourceMessageId, history) => this.forwardMessage(text, sourceMessageId, history),
+            forwardMessage: (text, sourceMessageId, history, body, to) => this.forwardMessage(text, sourceMessageId, history, body, to),
             deliverPeer: (envelopeId) => this.deliverPeer(envelopeId),
             dismissPeer: (envelopeId) => this.dismissPeer(envelopeId),
             deliverAllPeers: () => this.deliverAllPeers(),
@@ -1142,9 +1142,9 @@ export class App implements vscode.WebviewViewProvider {
 
     public insertIntoInput(text: string): void { this._postMessage({ type: 'insertInput', text }); }
 
-    /** Forward this message to the sibling pane, if it is running. Nothing is sent for the user. */
-    public forwardMessage(text?: string, sourceMessageId?: string, history?: HistoryRef, body?: string): void {
-        this._peers.forwardMessage(text, sourceMessageId, history, body);
+    /** Forward this message to the sibling pane or a party's inbox. Nothing is sent for the user. */
+    public forwardMessage(text?: string, sourceMessageId?: string, history?: HistoryRef, body?: string, to?: string): void {
+        this._peers.forwardMessage(text, sourceMessageId, history, body, to);
     }
 
     /** Deliver: the draft becomes the user's turn, tagged with where it came from. */

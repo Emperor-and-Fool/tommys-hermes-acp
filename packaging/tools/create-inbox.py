@@ -96,6 +96,8 @@ def main(argv):
             'The extension does not authenticate the sender. It shows what the envelope says.',
             'The example below is the shape; exampleLine is that same envelope as the single line '
             'to append.',
+            'A reply to you arrives as the same kind of line, with toProfile set to your own party '
+            'name; read this log for lines addressed that way, and nothing else is delivered to you.',
         ],
         'example': example,
         'exampleLine': json.dumps(example, separators=(',', ':')),

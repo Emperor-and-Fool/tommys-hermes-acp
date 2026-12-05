@@ -8,13 +8,15 @@
  * without any of this knowing where the envelope came from.
  */
 import type * as vscode from 'vscode';
+import * as fs from 'fs';
 import * as path from 'path';
 import { t } from '../i18n';
 import { peerStateAfter } from '../../shared/chat';
 import type { ChatMessage, HistoryRef, PeerRef, PeerState } from '../../shared/chat';
 import type { PaneMailEnvelope } from '../../shared/paneMail';
 import type { HostToPane } from '../../shared/webview';
-import { PaneMailInbox, PaneMailOutbox, PaneMailPresence, newEnvelope } from './paneMail';
+import { PaneMailInbox, PaneMailOutbox, PaneMailPresence, inboxParties, newEnvelope, paneMailPaths } from './paneMail';
+import type { MailParty } from './paneMail';
 import { peerTurnBlock, peerTurnText } from './peerTurn';
 
 /** What the peer exchange needs from the pane it lives in: the posts, the log, and its records. */
@@ -67,6 +69,11 @@ export class PeerExchange {
     /** The installed folder, kept only so the notice can name the inbox script inside it. */
     private _extensionRoot = '';
 
+    /** Who a forward may go to: the other pane as presence last said, and the parties' inboxes. */
+    private _otherPane: { live: boolean; profile: string } = { live: false, profile: '' };
+    private _parties: MailParty[] = [];
+    private _mailWatch?: fs.FSWatcher;
+
     /**
      * Open this side of the trade: the inbox reads what is waiting, presence says who else is here.
      *
@@ -79,8 +86,10 @@ export class PeerExchange {
         const host = {
             profile: () => this._host.profile(),
             onPeer: (envelope: PaneMailEnvelope) => this.receive(envelope),
-            setOtherPaneLive: (live: boolean, profile: string) =>
-                this._host.post({ type: 'setOtherPaneLive', live, profile }),
+            setOtherPaneLive: (live: boolean, profile: string) => {
+                this._otherPane = { live, profile: live ? profile : '' };
+                this._postTargets();
+            },
             state: this._host.state(),
             log: (line: string) => this._host.log(line),
         };
@@ -91,12 +100,54 @@ export class PeerExchange {
         };
         this._mail.inbox.start();
         this._mail.presence.start();
+        this._refreshParties();
+        this._watchMailFolder();
     }
 
-    /** Who else is live, and what it is called: the viewer's forward button asks this. */
-    otherPane(): { live: boolean; profile: string } {
+    /**
+     * What the pane's "Forward to" menu offers. Posted, not asked for: a menu that needs a round
+     * trip is a menu that sometimes opens empty.
+     */
+    private _postTargets(): void {
+        this._host.post({
+            type: 'setOtherPaneLive',
+            live: this._otherPane.live,
+            profile: this._otherPane.profile,
+            parties: this._parties.map(entry => entry.party),
+        });
+    }
+
+    /**
+     * Re-read the mail folder: a party's README is written and removed by someone else, so the
+     * list comes from the folder, not from memory. Only a change is posted.
+     */
+    private _refreshParties(): void {
+        const next = inboxParties();
+        if (JSON.stringify(next) === JSON.stringify(this._parties)) {
+            return;
+        }
+        this._parties = next;
+        this._postTargets();
+    }
+
+    /** The folder itself: a README appearing or going away is a target list that changed. */
+    private _watchMailFolder(): void {
+        try {
+            this._mailWatch = fs.watch(paneMailPaths().dir, () => this._refreshParties());
+            this._mailWatch.on('error', () => { this._mailWatch?.close(); this._mailWatch = undefined; });
+        } catch {
+            // No mail folder yet: the first inbox is made by the tool, and presence posts the list.
+        }
+    }
+
+    /** Who else is live and what it is called, plus the parties with an inbox: the menu's targets. */
+    otherPane(): { live: boolean; profile: string; parties: string[] } {
         const other = this._mail?.presence.other();
-        return { live: !!other, profile: other ? other.profile : '' };
+        return {
+            live: !!other,
+            profile: other ? other.profile : '',
+            parties: this._parties.map(entry => entry.party),
+        };
     }
 
     /** A fresh pane knows nothing: answer the presence question once, unprompted. */
@@ -125,8 +176,8 @@ export class PeerExchange {
         this._mail?.inbox.reinjectOpen();
     }
 
-    /** Forward this message to the sibling pane, if it is running. Nothing is sent for the user. */
-    forwardMessage(text?: string, sourceMessageId?: string, history?: HistoryRef, body?: string): void {
+    /** Forward this message to the other pane, or to a party's inbox. Nothing is sent for the user. */
+    forwardMessage(text?: string, sourceMessageId?: string, history?: HistoryRef, body?: string, to?: string): void {
         // The message is the one whose text the pane just handed over: found in the array by that
         // text, so role and content come from the record rather than from what the card shows.
         const wanted = (text || '').trim();
@@ -139,9 +190,13 @@ export class PeerExchange {
         if (!content || !this._mail) {
             return;
         }
-        const other = this._mail.presence.other();
-        if (!other) {
-            this._host.notice(t('otherPaneNotLive'));
+        // A party is named by the README the tool wrote; the other pane by its presence row. Only
+        // the address the envelope carries differs — the party reads the log for its own name.
+        const party = to ? this._parties.find(entry => entry.party === to) : undefined;
+        const other = to ? undefined : this._mail.presence.other();
+        const target = party ?? (other ? { party: other.profile, address: other.address } : undefined);
+        if (!target) {
+            this._host.notice(to ? t('mailNoInboxFor').replace('{0}', to) : t('otherPaneNotLive'));
             return;
         }
         const sent = this._mail.outbox.send(
@@ -150,7 +205,7 @@ export class PeerExchange {
                 forwarderRole: this._host.role(),
                 // The address, not the display name: a profile with a space is keyed by its
                 // sanitized form, and the recipient compares in that form.
-                toProfile: other.address,
+                toProfile: target.address,
                 body: content,
                 messages: [{
                     role,
@@ -163,7 +218,7 @@ export class PeerExchange {
             })
         );
         if (sent) {
-            this._host.notice(`Forwarded to ${other.profile}`);
+            this._host.notice(`Forwarded to ${target.party}`);
         }
     }
 
@@ -367,6 +422,8 @@ export class PeerExchange {
     }
 
     dispose(): void {
+        this._mailWatch?.close();
+        this._mailWatch = undefined;
         this._mail?.inbox.dispose();
         this._mail?.presence.dispose();
     }

@@ -264,6 +264,12 @@ export interface LocaleStrings {
     selectMessages: string;
     /** "Forward to {0}" where {0} is the other pane's profile. */
     forwardToOtherPane: string;
+    /** "Forward to": the menu's title, before the caret the pane adds. */
+    forwardMenu: string;
+    /** "{0} (external)": a party's inbox in the forward menu. */
+    forwardToExternal: string;
+    /** "No inbox for {0}": the forward menu offered a party that has gone since. */
+    mailNoInboxFor: string;
     /** "{0}@{1}", the left half of the attribution header. */
     otherPaneNotLive: string;
     peerCardDeliver: string;

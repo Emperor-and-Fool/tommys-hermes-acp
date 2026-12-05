@@ -36,7 +36,7 @@ const viewerFor = (loadRemote: HistoryViewerHost['loadRemote']) => {
         tabs: () => [],
         profile: () => 'work',
         loadRemote,
-        otherPane: () => ({ live: false, profile: '' }),
+        otherPane: () => ({ live: false, profile: '', parties: [] }),
         onPicked: () => {},
         onForwarded: () => {},
         focusComposer: () => {},

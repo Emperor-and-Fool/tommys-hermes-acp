@@ -44,8 +44,8 @@ export interface RouterHost {
     switchModel(configId: string, valueId: string): Promise<void>;
     syncModels(): Promise<void>;
     postProfileList(): void;
-    /** Trade a message with the sibling pane through the shared mailbox. */
-    forwardMessage(text?: string, sourceMessageId?: string, history?: HistoryRef, body?: string): void;
+    /** Trade a message with the sibling pane, or with a party's inbox, through the shared mailbox. */
+    forwardMessage(text?: string, sourceMessageId?: string, history?: HistoryRef, body?: string, to?: string): void;
     /** The two decisions a peer card offers. */
     deliverPeer(envelopeId: string): void;
     dismissPeer(envelopeId: string): void;
@@ -187,7 +187,7 @@ export function handleWebviewMessage(message: PaneToHost, host: RouterHost): voi
             host.permissions.respond(message.id, message.optionId ?? null);
             break;
         case 'forwardMessage':
-            host.forwardMessage(message.text, message.sourceMessageId, message.history);
+            host.forwardMessage(message.text, message.sourceMessageId, message.history, undefined, message.to);
             break;
         case 'deliverPeer':
             host.deliverPeer(message.envelopeId);

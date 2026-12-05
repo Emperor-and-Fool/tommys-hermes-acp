@@ -48,6 +48,50 @@ function sanitize(profile: string): string {
     return profile.replace(/[^a-zA-Z0-9._-]+/g, '_');
 }
 
+/** A party with an inbox here: the name its card and README show, and the address it answers to. */
+export interface MailParty {
+    party: string;
+    address: string;
+}
+
+/**
+ * The parties that opened an inbox in this folder: one `README-<party>.json` each.
+ *
+ * The README is what `packaging/tools/create-inbox.py` writes. Its `party` field is the name the
+ * sender chose, and the address is that name sanitized the way every envelope address is — a party
+ * reads the log for lines whose `toProfile` is that form. A README that is being written, or is not
+ * ours, is not a party yet: it is skipped, and the list is asked again next time.
+ */
+export function inboxParties(hermesHome = resolveDefaultHermesHome()): MailParty[] {
+    const { dir } = paneMailPaths(hermesHome);
+    let names: string[];
+    try {
+        names = fs.readdirSync(dir).filter(name => /^README-.+\.json$/.test(name)).sort();
+    } catch {
+        return [];
+    }
+    const parties: MailParty[] = [];
+    const seen = new Set<string>();
+    for (const name of names) {
+        try {
+            const value = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+            const party = typeof value.party === 'string' ? value.party.trim() : '';
+            if (!party) {
+                continue;
+            }
+            const address = sanitize(party);
+            if (seen.has(address)) {
+                continue;
+            }
+            seen.add(address);
+            parties.push({ party, address });
+        } catch {
+            // Mid-write, or not a README: nothing to offer as a target.
+        }
+    }
+    return parties;
+}
+
 /**
  * A short, stable fingerprint of the raw name.
  *
