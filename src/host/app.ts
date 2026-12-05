@@ -163,7 +163,7 @@ export class App implements vscode.WebviewViewProvider {
                 this._session.sessionProfileId,
                 this._projects.currentId(),
                 tabId,
-                this._notes.notice(this._session.sessionProfileId))
+                this._notes.notice(this._session.sessionProfileId) + this._peers.noticeLine())
             : '',
         log: (line) => this._log(line),
         post: (msg) => this._postMessage(msg),
@@ -528,7 +528,7 @@ export class App implements vscode.WebviewViewProvider {
                 agentName: (id) => this._profiles.agentNameFor(id),
             }));
         this._session.init();
-        this._peers.start();
+        this._peers.start(this._extensionUri.fsPath);
         this._lifecycle = new TabLifecycle({
             acp: () => this._connection.acp,
             session: this._session,

@@ -15,10 +15,10 @@ import { handoverLines } from '../../shared/historyHandover';
  * if it were the whole context.
  */
 export interface PeerTurnItem {
-    /** The pane that forwarded it — not who wrote it. */
+    /** The pane that forwarded it — not who wrote it. `external` means a party outside the editor. */
     forwarderProfile: string;
     forwarderHost: string;
-    forwarderRole?: 'primary' | 'secondant';
+    forwarderRole?: 'primary' | 'secondant' | 'external';
     /** Who wrote it: 'user', 'agent', 'tool', or the profile that forwarded a peer card. */
     sentBy?: string;
     body: string;
@@ -41,10 +41,12 @@ export const PEER_TURN_SEPARATOR = '\n\n---\n\n';
 
 /** One forwarded card as turn text: sender, session handle, how to read more, then the body. */
 export function peerTurnBlock(item: PeerTurnItem): string {
-    const sender = item.sentBy === 'user'
+    // An outside party is nobody's pane: say external, and never dress it as a pane that acted.
+    const external = item.forwarderRole === 'external';
+    const sender = !external && item.sentBy === 'user'
         ? `you (${item.forwarderProfile}@${item.forwarderHost}${item.forwarderRole ? ', ' + item.forwarderRole + ' pane' : ''})`
         : `${item.forwarderProfile}@${item.forwarderHost}`;
-    const lines = [`[forwarded from ${sender}]`];
+    const lines = [`[${external ? 'external message from' : 'forwarded from'} ${sender}]`];
     const ref = item.history;
     if (ref) {
         lines.push(...handoverLines(ref, {

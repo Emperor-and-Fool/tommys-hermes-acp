@@ -274,6 +274,9 @@ const shared = [
     ...walk(path.join('packaging', 'hermes-patches')),
     // …and the Windows launcher scripts, which the tray step copies to the data home.
     ...walk(path.join('packaging', 'windows')),
+    // …and the inbox script an agent runs when asked to open one for an outside party: the notice
+    // names it by its installed path, so a deploy without it points at nothing.
+    ...walk(path.join('packaging', 'tools')),
 ];
 const bundledSecondant = walk('secondant');
 const secondantPackaging = path.join('packaging', 'secondant');

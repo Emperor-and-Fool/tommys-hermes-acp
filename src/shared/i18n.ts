@@ -278,6 +278,8 @@ export interface LocaleStrings {
     peerForwardExpired: string;
     /** "{0}@{1}": the sender line on a peer card. */
     peerCardHeader: string;
+    /** "From: {0} (external)": a card written by a party outside the editor. */
+    peerCardExternalFrom: string;
     multiSelectAll: string;
     multiSelectDeselectAll: string;
     multiSelectDelete: string;

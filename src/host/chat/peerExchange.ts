@@ -8,6 +8,7 @@
  * without any of this knowing where the envelope came from.
  */
 import type * as vscode from 'vscode';
+import * as path from 'path';
 import { t } from '../i18n';
 import { peerStateAfter } from '../../shared/chat';
 import type { ChatMessage, HistoryRef, PeerRef, PeerState } from '../../shared/chat';
@@ -46,6 +47,9 @@ export interface PeerExchangeHost {
 /** How long an unanswered peer card keeps its buttons. Mirrors the permission-card timeout. */
 const PEER_CARD_TIMEOUT_MS = 120_000;
 
+/** The inbox script, shipped in the installed copy: what the notice points an agent at. */
+const INBOX_SCRIPT = path.join('packaging', 'tools', 'create-inbox.py');
+
 /**
  * A peer card is a question with two answers, and an unanswered one used to keep its buttons
  * forever. It expires like a permission card once did: after this long the buttons go and the card
@@ -60,8 +64,18 @@ export class PeerExchange {
 
     private readonly _peerTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-    /** Open this side of the trade: the inbox reads what is waiting, presence says who else is here. */
-    start(): void {
+    /** The installed folder, kept only so the notice can name the inbox script inside it. */
+    private _extensionRoot = '';
+
+    /**
+     * Open this side of the trade: the inbox reads what is waiting, presence says who else is here.
+     *
+     * `extensionRoot` is where this extension is installed. The mailbox needs nothing from there;
+     * the notice does, because the script an agent runs to open an inbox for an outside party ships
+     * inside that folder.
+     */
+    start(extensionRoot: string): void {
+        this._extensionRoot = extensionRoot;
         const host = {
             profile: () => this._host.profile(),
             onPeer: (envelope: PaneMailEnvelope) => this.receive(envelope),
@@ -88,6 +102,22 @@ export class PeerExchange {
     /** A fresh pane knows nothing: answer the presence question once, unprompted. */
     refreshPresence(force = false): void {
         this._mail?.presence.refresh(force);
+    }
+
+    /**
+     * The notice's line about this inbox: how the agent opens one for an outside party.
+     *
+     * It begins with the blank line that separates it from the section above and is empty when the
+     * installed root is unknown, so the caller can concatenate it without asking whether it is there.
+     */
+    noticeLine(): string {
+        if (!this._extensionRoot) {
+            return '';
+        }
+        const script = path.join(this._extensionRoot, INBOX_SCRIPT);
+        return '\n\n' +
+            `Inbox for an outside party: python3 ${script} <party> --to ${this._host.profile()}` +
+            ' — writes that party\'s README and never touches the log; Linux only.';
     }
 
     /** The transcript was rebuilt (reload, tab switch): draw the open cards into the tab on screen. */
@@ -139,9 +169,9 @@ export class PeerExchange {
 
     /** A forwarded draft arrived: a card in the transcript, with two decisions on it. */
     receive(envelope: PaneMailEnvelope): void {
-        // The envelope now says which pane sent it; the old derivation stays for envelopes written
-        // before that field existed.
-        const forwarderRole: 'primary' | 'secondant' =
+        // The envelope says which side sent it — `external` included, that is not ours to replace —
+        // and the old derivation stays for envelopes written before that field existed.
+        const forwarderRole: 'primary' | 'secondant' | 'external' =
             envelope.forwarderRole ?? (this._host.role() === 'primary' ? 'secondant' : 'primary');
         this._host.savePeer(
             {

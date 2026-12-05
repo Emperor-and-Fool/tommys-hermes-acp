@@ -345,6 +345,7 @@ hermes --profile &lt;name&gt; acp</code></pre>
     peerForwardCancelled: 'Forward from {0} — cancelled',
     peerForwardExpired: 'Forward from {0} — expired',
     peerCardHeader: '{0}@{1}',
+    peerCardExternalFrom: 'From: {0} (external)',
     multiSelectAll: 'Select all',
     multiSelectDeselectAll: 'Deselect all',
     multiSelectDelete: 'Delete',

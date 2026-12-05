@@ -370,12 +370,15 @@ function buildPeerCard(text: string, options?: MessageOptions) {
     const card = document.createElement('div');
     card.className = 'message peer' + (state === 'pending' ? '' : ' is-' + state);
 
-    // Header: who forwarded it (a pane), never the person who wrote the messages.
+    // Header: who forwarded it (a pane), never the person who wrote the messages. An envelope
+    // written by a party outside the editor says so, and names the party instead of a pane.
     const label = document.createElement('div');
     label.className = 'label peer-header';
     if (peer && peer.forwarderRole) label.classList.add('is-' + peer.forwarderRole);
     label.textContent = peer
-        ? `${locale.peerCardForwardedBy || 'Forwarded by'}: ${peer.forwarderProfile}`
+        ? (peer.forwarderRole === 'external'
+            ? (locale.peerCardExternalFrom || 'From: {0} (external)').replace('{0}', peer.forwarderProfile)
+            : `${locale.peerCardForwardedBy || 'Forwarded by'}: ${peer.forwarderProfile}`)
         : '';
     card.appendChild(label);
 

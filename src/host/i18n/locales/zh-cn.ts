@@ -344,6 +344,7 @@ hermes --profile &lt;name&gt; acp</code></pre>
     peerForwardCancelled: '来自 {0} 的转发 — 已忽略',
     peerForwardExpired: '来自 {0} 的转发 — 已过期',
     peerCardHeader: '{0}@{1}',
+    peerCardExternalFrom: '来自：{0}（外部）',
     multiSelectAll: '全选',
     multiSelectDeselectAll: '取消全选',
     multiSelectDelete: '删除',
