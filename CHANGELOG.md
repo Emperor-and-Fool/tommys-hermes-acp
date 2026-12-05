@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The inbox the two panes already traded drafts through is open to parties outside the editor — they
+write into it, the agent sees the card it always saw, and its answer comes back through the same
+forward button. The rest is what the last release's gaps turned out to be: a store install deploy
+could not find, one folder named twice, and a test gate that ran yesterday's build.
+
+### New
+
+- **An outside party can leave a message for an agent.** It arrives as the same card a forwarded
+  draft does, with the same Deliver/Dismiss gate, headed `From: <party> (external)`; once delivered
+  the agent reads it as `[external message from …]`, never as one of the editor's own panes. The
+  envelope carries `forwarderRole: "external"`, so nothing has to guess where it came from.
+- **"Forward to ▸" on a message.** One click asks where the message goes: the other pane when it is
+  running, and every party that has an inbox, by name with "(external)" after it. The list is read
+  from the mail folder and re-read as that folder changes, so an inbox made a second ago is in the
+  next menu; the viewer's ticked slice takes the same targets.
+- **An agent opens an inbox for a party on request** ("create an inbox for CC") by running
+  `packaging/tools/create-inbox.py`, which writes that party's README: the log, the append-only rule,
+  its address, one example line, and the receipt that marks what it has handled. The session notice
+  names the command, its installed path and the agent's own profile as `--to`, so the agent runs it
+  instead of inventing it.
+- **A party reads and acknowledges with `packaging/tools/read-inbox.py`** — the unread list, a receipt
+  per id with `--ack`, a blocking `--wait` with an optional timeout, and `--json` — rather than
+  re-deriving that scan per message; it refuses a receipt for a message not addressed to it or
+  already receipted. `packaging/tools/pane_mail.py` holds what the two tools must agree on: where
+  the mail folder is, how an address is spelled, how a line is read and appended. All three are
+  python3, standard library, Linux only, and ship in both VSIXes and in a deploy.
+
 ### Fixed
 
 - **The panel lists the conversations Hermes Desktop began.** The 0.23 patch's catalog read now
@@ -17,6 +44,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transport of its last turn, and a oneshot turn leaves `source='oneshot'` on a desktop chat, which
   every listing then hides. Correcting that row's `source` brought the chat back; the panel's read
   cannot invent the row.
+- **A store install is a deploy target again.** The store names its folder with the platform after
+  the version (`…-2.6.3-universal`), and `scripts/deploy.mjs` compared that whole suffix with
+  `package.json`, so it skipped the only copy the profile listed and exited before copying anything
+  — the secondant included. Only the version is compared now, a deploy keeps the platform the folder
+  already records in its `__metadata`, and the refusal message names the version it compared from the
+  folder as well as the one in the manifest.
+- **The patch folder has one name.** The catalog notice spelled the patches folder itself while its
+  neighbour read the exported constant; both read the constant now, so renaming that folder cannot
+  leave the notice pointing at nothing.
+
+### Repository
+
+- **The peer exchange moved out of the composition root.** `src/host/app.ts` builds parts and hands
+  them ports; the forward, the arriving cards, the two decisions and the 120-second expiry were ~230
+  lines of feature logic inside it. They are `src/host/chat/peerExchange.ts` now, behind a port that
+  names what it needs, and that composition root went from 1470 lines to 1234 (rule M1). Router
+  traffic is unchanged, and receiving is one public entry, so the outside inbox calls the same code
+  a pane does.
+- **`npm test` compiles first.** `package.json` gained a `pretest` that runs the compile, because
+  the test script only runs the compiled output and git does not carry that: on a fresh clone the
+  run failed outright, and on a working checkout it could pass against code the sources no longer
+  had.
 
 ## [2.6.3] - 2026-11-26
 
