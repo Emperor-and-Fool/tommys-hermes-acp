@@ -314,7 +314,7 @@ export class App implements vscode.WebviewViewProvider {
     /** A catalog Hermes does not answer earns one notice per connect, naming the patch it needs. */
     private readonly _catalogNotice = new CatalogNotice({
         hermesVersion: () => this._connection.acp?.agentVersion || '',
-        patchFolder: () => path.join(this._extensionUri.fsPath, 'packaging', 'hermes-patches'),
+        patchFolder: () => path.join(this._extensionUri.fsPath, PATCH_FOLDER),
         info: (message) => this._notices.info(message),
         choices: createEditorChoices(),
         patch: () => this._patchSetup.promptCatalog(),
