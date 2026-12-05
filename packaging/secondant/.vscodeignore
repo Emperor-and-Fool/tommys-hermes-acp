@@ -36,6 +36,9 @@ packaging/**
 !packaging/hermes-patches/**
 # …and the Windows launcher the tray step copies into our data home.
 !packaging/windows/**
+# …and the inbox tools: the secondant's own notice names them by its installed path, so a secondant
+# from a store or a VSIX has to carry them as the primary does.
+!packaging/tools/**
 .mocharc.yml
 .vscode-test/**
 package-lock.json
