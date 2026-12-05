@@ -16,32 +16,16 @@ import argparse
 import json
 import os
 import platform
-import re
 import socket
 import sys
 import time
 import uuid
 
-MAIL_DIR = 'pane-mail'
-LOG_NAME = 'log.ndjson'
+# `packaging/tools` is copied into the installed extension verbatim, so the shared module must not
+# leave a __pycache__ beside itself: the folder ships as it lies.
+sys.dont_write_bytecode = True
 
-
-def hermes_root():
-    """The Hermes root, not the profile folder.
-
-    Hermes points `HERMES_HOME` at the profile's own directory for the agent it starts, and the
-    mailbox sits beside the profiles rather than inside one. Structural check, the same one the
-    extension makes: a home inside a `profiles/` folder is a profile, and its root is the parent.
-    """
-    home = os.path.expanduser(os.environ.get('HERMES_HOME', '').strip() or '~/.hermes')
-    if os.path.basename(os.path.dirname(home)) == 'profiles':
-        home = os.path.dirname(os.path.dirname(home))
-    return home
-
-
-def sanitized(party):
-    """The party's name as a file name: the same rule the envelope's addresses follow."""
-    return re.sub(r'[^a-zA-Z0-9._-]+', '_', party) or 'party'
+from pane_mail import LOG_NAME, MAIL_DIR, README_PREFIX, hermes_root, sanitized
 
 
 def example_envelope(party, to_profile, host, now):
@@ -78,6 +62,9 @@ def main(argv):
 
     mail_dir = os.path.join(hermes_root(), MAIL_DIR)
     log = os.path.join(mail_dir, LOG_NAME)
+    # The reader beside this file: the party runs it where it is installed, so the notice can name
+    # it by absolute path without knowing anything about the extension's layout.
+    reader = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'read-inbox.py')
     now = int(time.time() * 1000)
     example = example_envelope(party, to_profile, socket.gethostname(), now)
     receipt = {'receiptFor': '<the id of the message you handled>', 'by': party, 'at': now}
@@ -104,6 +91,10 @@ def main(argv):
             f'{{"receiptFor": "<the id of the message you handled>", "by": "{party}", "at": '
             f'<epoch ms>}}. A message to you with no receipt from you is unread: check for it '
             'before acting on any line. exampleReceiptLine is that line, compact.',
+            f'Read and acknowledge with {reader}: "{reader} <party>" prints what is unread, '
+            '--json prints them as one compact envelope per line, --ack <id> appends your receipt '
+            'for that one, and --wait [--timeout S] blocks until something is unread. Do not scan '
+            'or acknowledge by hand: the receipt that script appends is the one described above.',
         ],
         'example': example,
         'exampleLine': json.dumps(example, separators=(',', ':')),
@@ -111,7 +102,7 @@ def main(argv):
     }
 
     os.makedirs(mail_dir, exist_ok=True)
-    path = os.path.join(mail_dir, 'README-{}.json'.format(sanitized(party)))
+    path = os.path.join(mail_dir, README_PREFIX + sanitized(party) + '.json')
     with open(path, 'w', encoding='utf-8') as handle:
         json.dump(readme, handle, indent=2, ensure_ascii=False)
         handle.write('\n')

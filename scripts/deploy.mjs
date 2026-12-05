@@ -274,9 +274,9 @@ const shared = [
     ...walk(path.join('packaging', 'hermes-patches')),
     // …and the Windows launcher scripts, which the tray step copies to the data home.
     ...walk(path.join('packaging', 'windows')),
-    // …and the inbox script an agent runs when asked to open one for an outside party: the notice
-    // names it by its installed path, so a deploy without it points at nothing.
-    ...walk(path.join('packaging', 'tools')),
+    // …and the inbox tools an agent runs for an outside party: the notice names them by their
+    // installed path, so a deploy without them points at nothing. A bytecode cache is not a tool.
+    ...walk(path.join('packaging', 'tools')).filter(rel => !rel.includes('__pycache__')),
 ];
 const bundledSecondant = walk('secondant');
 const secondantPackaging = path.join('packaging', 'secondant');
