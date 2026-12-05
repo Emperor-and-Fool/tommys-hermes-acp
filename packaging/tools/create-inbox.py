@@ -78,7 +78,9 @@ def main(argv):
 
     mail_dir = os.path.join(hermes_root(), MAIL_DIR)
     log = os.path.join(mail_dir, LOG_NAME)
-    example = example_envelope(party, to_profile, socket.gethostname(), int(time.time() * 1000))
+    now = int(time.time() * 1000)
+    example = example_envelope(party, to_profile, socket.gethostname(), now)
+    receipt = {'receiptFor': '<the id of the message you handled>', 'by': party, 'at': now}
     readme = {
         'party': party,
         'log': log,
@@ -98,9 +100,14 @@ def main(argv):
             'to append.',
             'A reply to you arrives as the same kind of line, with toProfile set to your own party '
             'name; read this log for lines addressed that way, and nothing else is delivered to you.',
+            f'After you have handled a message addressed to you, append one receipt line: '
+            f'{{"receiptFor": "<the id of the message you handled>", "by": "{party}", "at": '
+            f'<epoch ms>}}. A message to you with no receipt from you is unread: check for it '
+            'before acting on any line. exampleReceiptLine is that line, compact.',
         ],
         'example': example,
         'exampleLine': json.dumps(example, separators=(',', ':')),
+        'exampleReceiptLine': json.dumps(receipt, separators=(',', ':')),
     }
 
     os.makedirs(mail_dir, exist_ok=True)
