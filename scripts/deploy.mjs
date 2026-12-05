@@ -208,6 +208,21 @@ function listedFolders(id) {
 }
 
 /**
+ * A folder name after the prefix, split into the version it names and the platform it was built for.
+ *
+ * `<version>` or `<version>-<platform>`, which is all the editor ever writes: it names a folder
+ * after the manifest it extracted, and appends the target when the build was platform-specific.
+ * Only a name whose version part is a bare `X.Y.Z` counts as version-plus-platform — a prerelease
+ * (`2.6.3-beta.1`) keeps its tail, because a dot is not a platform segment. No table of platform
+ * names to go stale: what the name says is compared against the manifest either way, so a tail that
+ * is not a platform still cannot make a folder qualify at a version it does not hold.
+ */
+function splitFolderName(name) {
+    const named = /^(\d+\.\d+\.\d+)-([a-z0-9]+(?:-[a-z0-9]+)?)$/.exec(name);
+    return named ? { version: named[1], platform: named[2] } : { version: name, platform: '' };
+}
+
+/**
  * The folders deploy may write into, and the ones it must leave alone.
  *
  * Deploy copies files; it cannot change what a folder is. A folder is only updated at the version it
@@ -221,12 +236,18 @@ function listedFolders(id) {
  * A folder no profile lists is an orphan, and the editor owns those: at every start its watcher runs
  * `deleteExtensionsNotInProfiles()`, marks them, and deletes them at the following start. Deploying
  * into one is wasted work and hides that the extension is not installed anywhere.
+ *
+ * A store install carries the platform it was built for in its folder name — `2.6.3-universal`,
+ * `2.6.3-linux-x64` — while a VSIX install carries none, plain `2.6.3`. Only the version part is
+ * compared; the platform stays what it is, because it is the editor's record of what it extracted,
+ * and the store copy is now the normal case with the VSIX copy the fallback. Either one deploys, so
+ * long as the profile lists it.
  */
 function selectTargets(dirs, prefix, sourceVersion, listed) {
     const qualifying = [];
     const skipped = [];
     for (const dir of dirs) {
-        const nameVersion = path.basename(dir).slice(prefix.length);
+        const { version: nameVersion } = splitFolderName(path.basename(dir).slice(prefix.length));
         const installedVersion = folderVersion(dir);
         if (nameVersion !== sourceVersion || installedVersion !== sourceVersion) {
             skipped.push({ dir, nameVersion, installedVersion: installedVersion || '(unreadable manifest)' });
@@ -302,8 +323,10 @@ function folderSize(dir) {
  * extracts an extension, and `installedTimestamp` is what its cleanup pass filters on: a folder
  * without it is never deleted, however it is marked in `.obsolete`. Deploy copies files instead of
  * extracting, so it writes the same three fields itself: now, as the timestamp; the size of the
- * finished copy; and `undefined` as the target platform, which is what a build that is not
- * platform-specific declares. Called after the copy and the prune, so the size is the real one.
+ * finished copy; and the platform the folder already records — a store install says `universal` or
+ * `linux-x64`, and that name and record must keep agreeing — or `undefined` when the folder carries
+ * none, which is what a build that is not platform-specific declares. Called after the copy and the
+ * prune, so the size is the real one.
  */
 function writeManifest(target, role) {
     const source = role === 'primary'
@@ -317,7 +340,12 @@ function writeManifest(target, role) {
     } catch {
         previous = undefined;
     }
-    manifest.__metadata = { ...previous, installedTimestamp: Date.now(), targetPlatform: 'undefined', size: folderSize(target) };
+    manifest.__metadata = {
+        ...previous,
+        installedTimestamp: Date.now(),
+        targetPlatform: previous?.targetPlatform ?? 'undefined',
+        size: folderSize(target),
+    };
     writeFileSync(path.join(target, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
 }
 
@@ -511,8 +539,9 @@ for (const spec of roles) {
             );
         } else {
             console.error(
-                `deploy: [${spec.role}] ${path.basename(item.dir)} is ${item.installedVersion}, repo is ` +
-                    `${spec.sourceVersion}: a version change is an install, not a deploy.`
+                `deploy: [${spec.role}] ${path.basename(item.dir)} is ${item.nameVersion} by its name ` +
+                    `and ${item.installedVersion} by its manifest, repo is ${spec.sourceVersion}: ` +
+                    'a version change is an install, not a deploy.'
             );
         }
     }
