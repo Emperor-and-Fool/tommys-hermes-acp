@@ -24,11 +24,8 @@ import { getLocale, getWebviewLocale, initI18n, t } from './i18n';
 import { SupportedLocale } from '../shared/i18n';
 import type { ExtensionIdentity } from '../shared/extensionId';
 import type { PrimaryProfileSource } from './activate';
-import { PaneMailInbox, PaneMailOutbox, PaneMailPresence, newEnvelope } from './chat/paneMail';
-import type { PaneMailEnvelope } from '../shared/paneMail';
-import { peerStateAfter } from '../shared/chat';
+import { PeerExchange } from './chat/peerExchange';
 import type { ChatMessage, HistoryRef } from '../shared/chat';
-import { peerTurnBlock, peerTurnText } from './chat/peerTurn';
 import { buildWebviewHtml, configMessage, pluginInfoMessage, webviewResources } from './webview/html';
 import { isExternalLinkAllowed } from './webview/externalLinks';
 import { Surfaces } from './webview/surfaces';
@@ -66,9 +63,6 @@ import { Approvals } from './permissions/approvals';
 import { PermissionsStore } from './permissions/store';
 import type { HistoryPick } from './webview/historyViewer';
 import { classifyLogLevel, LogLevel } from './logLevel';
-
-/** How long an unanswered peer card keeps its buttons. Mirrors the permission-card timeout. */
-const PEER_CARD_TIMEOUT_MS = 120_000;
 
 export class App implements vscode.WebviewViewProvider {
 
@@ -272,10 +266,7 @@ export class App implements vscode.WebviewViewProvider {
         localResourceRoots: () => [this._extensionUri],
         tabs: () => this._session.tabs,
         profile: () => this._profiles.resolveTarget().cliProfile,
-        otherPane: () => {
-            const other = this._mail?.presence.other();
-            return { live: !!other, profile: other ? other.profile : '' };
-        },
+        otherPane: () => this._peers.otherPane(),
         loadRemote: (hermesSessionId, profile) => this._loadHistoryRemote(hermesSessionId, profile),
         onPicked: (pick) => { this._stageHistory(pick); },
         onForwarded: (pick) => { this._forwardHistoryPick(pick); },
@@ -352,8 +343,32 @@ export class App implements vscode.WebviewViewProvider {
     /** The permission root: which of a multi-folder workspace's folders Hermes works in. */
     private readonly _rootPicker: RootPicker;
 
-    /** The two panes trade drafts through one shared file; this is this side of the trade. */
-    private _mail?: { outbox: PaneMailOutbox; inbox: PaneMailInbox; presence: PaneMailPresence };
+    /**
+     * The two panes trade drafts through one shared file; this is this side of the trade: the
+     * cards that arrive, the decisions that settle them, and who else is there.
+     */
+    private readonly _peers = new PeerExchange({
+        profile: () => this._ownProfile(),
+        role: () => this._id.role,
+        post: (message) => this._postMessage(message),
+        log: (line) => this._log(line),
+        state: () => this._context.globalState,
+        notice: (message) => this._notices.info(message),
+        messages: () => this._session.messages,
+        savePeer: (peer, text, history) => this._session.savePeerMessage({
+            id: peer.envelopeId,
+            forwarderProfile: peer.forwarderProfile,
+            forwarderHost: peer.forwarderHost,
+            sourceMessageId: peer.sourceMessageId,
+            forwarderRole: peer.forwarderRole,
+            sentBy: peer.sentBy,
+            peerMessages: peer.peerMessages,
+        }, text, history),
+        setPeerState: (envelopeId, state) => this._session.setPeerState(envelopeId, state),
+        shortenPeer: (envelopeId, note) => this._session.shortenPeerMessage(envelopeId, note),
+        activeTabId: () => this._session.activeId,
+        sendTurn: (text) => this._enqueueChatOp(() => this._handleUserMessage(text)),
+    });
 
     private _output: EditorLog;
 
@@ -513,7 +528,7 @@ export class App implements vscode.WebviewViewProvider {
                 agentName: (id) => this._profiles.agentNameFor(id),
             }));
         this._session.init();
-        this._startPaneMail();
+        this._peers.start();
         this._lifecycle = new TabLifecycle({
             acp: () => this._connection.acp,
             session: this._session,
@@ -539,7 +554,7 @@ export class App implements vscode.WebviewViewProvider {
             postHistoryState: (tabId) => this._postHistoryState(tabId),
             dropHistoryStage: (tabId) => this._historyStages.drop(tabId),
             activate: (id, options) => this._session.activate(id, options),
-            reinjectOpenPeers: () => this._mail?.inbox.reinjectOpen(),
+            reinjectOpenPeers: () => this._peers.reinjectOpen(),
             enqueueChatOp: (op) => this._enqueueChatOp(op),
             openSessionSurface: () => {
                 if (this._surfaces.mode === 'editor' && !this._surfaces.hasPanel) {
@@ -967,7 +982,7 @@ export class App implements vscode.WebviewViewProvider {
     /** A new pane knows nothing: replay the live state instead of leaving placeholders. */
     private _onWebviewReady(surface: ChatSurface): void {
         // A fresh pane has no presence flag yet: answer once, unprompted.
-        this._mail?.presence.refresh(true);
+        this._peers.refreshPresence(true);
 
         this._log('WebView ready');
         this._surfaces.postRole(surface);
@@ -989,7 +1004,7 @@ export class App implements vscode.WebviewViewProvider {
         this._postMessage({ type: 'activeAgent', name: this._profiles.displayName });
         this._models.postList();
         if (surface.role === 'chat') {
-            this.expireStalePeers();
+            this._peers.expireStalePeers();
             this._lifecycle.restoreMessages(surface);
         }
         if (this._surfaces.mode === 'editor' && !this._surfaces.hasPanel
@@ -1129,272 +1144,22 @@ export class App implements vscode.WebviewViewProvider {
 
     /** Forward this message to the sibling pane, if it is running. Nothing is sent for the user. */
     public forwardMessage(text?: string, sourceMessageId?: string, history?: HistoryRef, body?: string): void {
-        // The message is the one whose text the pane just handed over: found in the array by that
-        // text, so role and content come from the record rather than from what the card shows.
-        const wanted = (text || '').trim();
-        const record = wanted
-            ? this._session.messages.slice().reverse().find(message => (message.text || '').trim() === wanted)
-            : undefined;
-        // A session-memory slice is not a transcript record: it arrives as its own body.
-        const content = record ? record.text : (body || '');
-        const role = record ? record.role : 'history';
-        if (!content || !this._mail) {
-            return;
-        }
-        const other = this._mail.presence.other();
-        if (!other) {
-            this._notices.info(t('otherPaneNotLive'));
-            return;
-        }
-        const sent = this._mail.outbox.send(
-            newEnvelope({
-                forwarderProfile: this._ownProfile(),
-                forwarderRole: this._id.role,
-                // The address, not the display name: a profile with a space is keyed by its
-                // sanitized form, and the recipient compares in that form.
-                toProfile: other.address,
-                body: content,
-                messages: [{
-                    role,
-                    content,
-                    sourceMessageId,
-                }],
-                sourceMessageId,
-                // A session-memory pick travels with its ref: the recipient draws the envelope.
-                history,
-            })
-        );
-        if (sent) {
-            this._notices.info(`Forwarded to ${other.profile}`);
-        }
-    }
-
-    /** A forwarded draft arrived: a card in the transcript, with two decisions on it. */
-    private _receivePeer(envelope: PaneMailEnvelope): void {
-        // The envelope now says which pane sent it; the old derivation stays for envelopes written
-        // before that field existed.
-        const forwarderRole: 'primary' | 'secondant' =
-            envelope.forwarderRole ?? (this._id.role === 'primary' ? 'secondant' : 'primary');
-        this._session.savePeerMessage(
-            {
-                id: envelope.id,
-                forwarderProfile: envelope.forwarderProfile,
-                forwarderHost: envelope.forwarderHost,
-                sourceMessageId: envelope.sourceMessageId,
-                forwarderRole,
-                peerMessages: envelope.messages,
-            },
-            envelope.body,
-            envelope.history
-        );
-        this._log(`Peer card received: ${envelope.id} (tab ${this._session.activeId})`);
-        this._postMessage({
-            type: 'addMessage',
-            role: 'peer',
-            text: envelope.body,
-            history: envelope.history,
-            peer: {
-                envelopeId: envelope.id,
-                forwarderProfile: envelope.forwarderProfile,
-                forwarderHost: envelope.forwarderHost,
-                sourceMessageId: envelope.sourceMessageId,
-                forwarderRole,
-                peerMessages: envelope.messages,
-            },
-            peerState: 'pending',
-            messages: envelope.messages,
-        });
-        this._schedulePeerExpiry(envelope.id);
-    }
-
-    /**
-     * A peer card is a question with two answers, and an unanswered one used to keep its buttons
-     * forever. It expires like a permission card once did: after this long the buttons go and the card
-     * reads as expired. The state lives in this tab's memory — a reload rebuilds the transcript
-     * from Hermes, where a local peer card does not exist, so there is nothing to persist.
-     */
-    private readonly _peerTimers = new Map<string, ReturnType<typeof setTimeout>>();
-
-    private _schedulePeerExpiry(envelopeId: string): void {
-        this._clearPeerTimer(envelopeId);
-        this._peerTimers.set(envelopeId, setTimeout(() => {
-            this._peerTimers.delete(envelopeId);
-            this._expirePeer(envelopeId);
-        }, PEER_CARD_TIMEOUT_MS));
-    }
-
-    private _clearPeerTimer(envelopeId: string): void {
-        const timer = this._peerTimers.get(envelopeId);
-        if (timer) {
-            clearTimeout(timer);
-            this._peerTimers.delete(envelopeId);
-        }
-    }
-
-    private _expirePeer(envelopeId: string): void {
-        const stored = this._session.messages.find(
-            m => m.role === 'peer' && m.peer?.envelopeId === envelopeId
-        );
-        if (!stored || stored.peerState === 'delivered') {
-            return;
-        }
-        this._session.setPeerState(envelopeId, 'expired');
-        this._mail?.inbox.acknowledge(envelopeId);
-        const note = t('peerForwardExpired', stored.peer?.forwarderProfile ?? '');
-        this._session.shortenPeerMessage(envelopeId, note);
-        this._postMessage({ type: 'peerActionResult', envelopeId, state: 'expired', text: note });
-        this._log(`Peer card expired unanswered: ${envelopeId}`);
-    }
-
-    /** A pane re-show or tab switch must not resurrect timed-out cards as buttons: sweep on restore. */
-    public expireStalePeers(): void {
-        const cutoff = Date.now() - PEER_CARD_TIMEOUT_MS;
-        for (const message of this._session.messages) {
-            const envelopeId = message.peer?.envelopeId;
-            if (message.role !== 'peer' || message.peerState !== 'pending' || !envelopeId) {
-                continue;
-            }
-            if ((message.timestamp || 0) > cutoff) {
-                continue;
-            }
-            this._expirePeer(envelopeId);
-        }
-    }
-
-    /** The pending peer cards in this tab, in arrival order: what one stack decision acts on. */
-    private _pendingPeers(): ChatMessage[] {
-        return this._session.messages.filter(
-            message => message.role === 'peer' && message.peerState === 'pending' && !!message.peer
-        );
+        this._peers.forwardMessage(text, sourceMessageId, history, body);
     }
 
     /** Deliver: the draft becomes the user's turn, tagged with where it came from. */
-    public deliverPeer(envelopeId: string): void {
-        const stored = this._session.messages.find(
-            m => m.role === 'peer' && m.peer?.envelopeId === envelopeId
-        );
-        this._clearPeerTimer(envelopeId);
-        if (!stored || !stored.peer || stored.peerState !== 'pending') {
-            // Already answered, or the record is gone: settle the card on screen instead of
-            // leaving buttons that do nothing when pressed.
-            this._postMessage({
-                type: 'peerActionResult',
-                envelopeId,
-                state: stored?.peerState === 'delivered' || stored?.peerState === 'dismissed'
-                    ? stored.peerState
-                    : 'expired',
-            });
-            return;
-        }
-        const state = peerStateAfter(stored.peerState, 'deliver') as 'delivered' | 'dismissed';
-        if (!this._session.setPeerState(envelopeId, state)) {
-            return;
-        }
-        this._mail?.inbox.acknowledge(envelopeId);
-        this._postMessage({ type: 'peerActionResult', envelopeId, state });
-        const turn = peerTurnBlock({
-            forwarderProfile: stored.peer.forwarderProfile,
-            forwarderHost: stored.peer.forwarderHost,
-            forwarderRole: stored.peer.forwarderRole,
-            sentBy: stored.peer.sentBy,
-            body: stored.text,
-            history: stored.history,
-            // A forward to our own profile is a handover, not a grant: no cross-profile note.
-            readerProfile: this._ownProfile(),
-        });
-        this._enqueueChatOp(() => this._handleUserMessage(turn));
-    }
+    public deliverPeer(envelopeId: string): void { this._peers.deliverPeer(envelopeId); }
 
     /** Dismiss: the card settles and nothing is sent to any agent. */
-    public dismissPeer(envelopeId: string): void {
-        this._clearPeerTimer(envelopeId);
-        const stored = this._session.messages.find(
-            m => m.role === 'peer' && m.peer?.envelopeId === envelopeId
-        );
-        const state = peerStateAfter('pending', 'dismiss') as 'delivered' | 'dismissed';
-        this._session.setPeerState(envelopeId, state);
-        this._mail?.inbox.acknowledge(envelopeId);
-        if (!stored) {
-            this._postMessage({ type: 'peerActionResult', envelopeId, state: 'expired' });
-            return;
-        }
-        if (stored.peerState === 'delivered') {
-            this._postMessage({ type: 'peerActionResult', envelopeId, state: 'delivered' });
-            return;
-        }
-        const note = t('peerForwardCancelled', stored.peer?.forwarderProfile ?? '');
-        this._session.shortenPeerMessage(envelopeId, note);
-        this._postMessage({ type: 'peerActionResult', envelopeId, state, text: note });
-    }
+    public dismissPeer(envelopeId: string): void { this._peers.dismissPeer(envelopeId); }
 
-    /**
-     * Deliver a whole stack: every pending card, in arrival order, as one turn.
-     *
-     * One turn, not N: they arrived as one queue on screen, and a stack answered with three
-     * separate sends would put three of the user's messages where the user pressed one button.
-     */
-    public deliverAllPeers(): void {
-        const pending = this._pendingPeers();
-        if (!pending.length) {
-            return;
-        }
-        const turn = peerTurnText(
-            pending.map(message => ({
-                forwarderProfile: message.peer!.forwarderProfile,
-                forwarderHost: message.peer!.forwarderHost,
-                forwarderRole: message.peer!.forwarderRole,
-                sentBy: message.peer!.sentBy,
-                body: message.text,
-                history: message.history,
-                readerProfile: this._ownProfile(),
-            }))
-        );
-        const settled = pending.filter(message => {
-            const id = message.peer!.envelopeId;
-            if (!this._session.setPeerState(id, 'delivered')) {
-                return false;
-            }
-            this._mail?.inbox.acknowledge(id);
-            this._postMessage({ type: 'peerActionResult', envelopeId: id, state: 'delivered' });
-            return true;
-        });
-        if (!settled.length) {
-            return;
-        }
-        this._enqueueChatOp(() => this._handleUserMessage(turn));
-    }
+    /** Deliver a whole stack: every pending card, in arrival order, as one turn. */
+    public deliverAllPeers(): void { this._peers.deliverAllPeers(); }
 
     /** Dismiss a whole stack: the same set, settled, and nothing sent. */
-    public dismissAllPeers(): void {
-        for (const message of this._pendingPeers()) {
-            const id = message.peer!.envelopeId;
-            if (!this._session.setPeerState(id, 'dismissed')) {
-                continue;
-            }
-            this._mail?.inbox.acknowledge(id);
-            this._postMessage({ type: 'peerActionResult', envelopeId: id, state: 'dismissed' });
-        }
-    }
+    public dismissAllPeers(): void { this._peers.dismissAllPeers(); }
 
     private _ownProfile(): string { return this._profiles.displayName || this._profiles.selectionId || ''; }
-
-    private _startPaneMail(): void {
-        const host = {
-            profile: () => this._ownProfile(),
-            onPeer: (envelope: PaneMailEnvelope) => this._receivePeer(envelope),
-            setOtherPaneLive: (live: boolean, profile: string) =>
-                this._postMessage({ type: 'setOtherPaneLive', live, profile }),
-            state: this._context.globalState,
-            log: (line: string) => this._log(line),
-        };
-        this._mail = {
-            outbox: new PaneMailOutbox(host),
-            inbox: new PaneMailInbox(host),
-            presence: new PaneMailPresence(host),
-        };
-        this._mail.inbox.start();
-        this._mail.presence.start();
-    }
 
     public openSettings(): void { void this._commands.openSettings(this._extensionId); }
 
@@ -1423,7 +1188,7 @@ export class App implements vscode.WebviewViewProvider {
 
         this._postMessage({ type: 'newChat' });
         await this._connection.connect(this._profiles.selectionId || undefined);
-        this.expireStalePeers();
+        this._peers.expireStalePeers();
         this._lifecycle.restoreMessages();
     }
 
@@ -1459,8 +1224,7 @@ export class App implements vscode.WebviewViewProvider {
         this._connection.dispose();
         this._surfaces.detachView();
         this._historyViewer.dispose();
-        this._mail?.inbox.dispose();
-        this._mail?.presence.dispose();
+        this._peers.dispose();
         this._output.dispose();
         this._profileListeners.clear();
         this._presence.dispose();
