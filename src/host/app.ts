@@ -26,6 +26,7 @@ import type { ExtensionIdentity } from '../shared/extensionId';
 import type { PrimaryProfileSource } from './activate';
 import { PeerExchange } from './chat/peerExchange';
 import type { ChatMessage, HistoryRef } from '../shared/chat';
+import { SendTurn } from './chat/sendTurn';
 import { buildWebviewHtml, configMessage, pluginInfoMessage, webviewResources } from './webview/html';
 import { isExternalLinkAllowed } from './webview/externalLinks';
 import { Surfaces } from './webview/surfaces';
@@ -57,7 +58,7 @@ import { resolveHermesRoot } from './environment/hermesPaths';
 import { PATCH_FOLDER } from './environment/hermesPatches';
 import { patchLockPathFor } from './store/paths';
 import { PromptRunner } from './chat/promptRunner';
-import { HistoryStages, blockMessageLines, historySliceBody } from './chat/historyAttach';
+import { HistoryStages, historySliceBody } from './chat/historyAttach';
 import { exportSessionMessages, matchMessageIds, toChatMessages } from './chat/historyLookup';
 import { Approvals } from './permissions/approvals';
 import { PermissionsStore } from './permissions/store';
@@ -367,13 +368,13 @@ export class App implements vscode.WebviewViewProvider {
         setPeerState: (envelopeId, state) => this._session.setPeerState(envelopeId, state),
         shortenPeer: (envelopeId, note) => this._session.shortenPeerMessage(envelopeId, note),
         activeTabId: () => this._session.activeId,
-        sendTurn: (text) => this._enqueueChatOp(() => this._handleUserMessage(text)),
+        sendTurn: (text) => this._send.enqueue(() => this._send.send(text)),
     });
 
     private _output: EditorLog;
 
-    /** Serializes webview send so rapid sends cannot overlap. */
-    private _chatOpChain: Promise<void> = Promise.resolve();
+    /** The send path: one queue over the composer's message, a steer, and the switch that follows. */
+    private readonly _send: SendTurn;
 
     constructor(
         private readonly _id: ExtensionIdentity,
@@ -555,7 +556,7 @@ export class App implements vscode.WebviewViewProvider {
             dropHistoryStage: (tabId) => this._historyStages.drop(tabId),
             activate: (id, options) => this._session.activate(id, options),
             reinjectOpenPeers: () => this._peers.reinjectOpen(),
-            enqueueChatOp: (op) => this._enqueueChatOp(op),
+            enqueueChatOp: (op) => this._send.enqueue(op),
             openSessionSurface: () => {
                 if (this._surfaces.mode === 'editor' && !this._surfaces.hasPanel) {
                     this._surfaces.openPanel();
@@ -618,6 +619,17 @@ export class App implements vscode.WebviewViewProvider {
                 void this._onConfigurationChanged(affects);
             })
         );
+        this._send = new SendTurn({
+            post: (msg) => this._postMessage(msg),
+            log: (line) => this._log(line),
+            session: this._session,
+            turn: this._turn,
+            connection: this._connection,
+            models: this._models,
+            historyStages: this._historyStages,
+            attachments: this._attachments,
+        });
+
         // Last, and only here: the item draws once as it starts, and its first draw asks this
         // window for the connection, the profile and the presence table — all three exist now.
         this._budget.start();
@@ -627,161 +639,6 @@ export class App implements vscode.WebviewViewProvider {
         return this._connection.acp?.status === 'prompting'
             && !!this._turn.promptSessionId
             && this._turn.promptSessionId !== this._session.activeId;
-    }
-
-    private async _handleUserMessage(text: string, images?: Array<{ mimeType: string; data: string }>): Promise<void> {
-        // The tab whose pane sent this. Captured before any await: `promptSessionId` is only set
-        // once the turn is ready, and a switch mid-send must not move the message to the new tab.
-        const tabId = this._session.activeId;
-        const epoch = this._turn.sendEpoch;
-        await this._connection.awaitSessionReady();
-        if (epoch !== this._turn.sendEpoch) {
-            return;
-        }
-        await this._models.awaitSwitch();
-        if (epoch !== this._turn.sendEpoch) {
-            return;
-        }
-        if (!this._session.hasOpenChat()) {
-            // A chat is open when a tab is on screen, or a blank one `+` minted: an empty window
-            // used to refuse here even after `+`, because the check asked for a record that only
-            // the first turn writes.
-            this._log('Send refused: no chat is open in this window');
-            this._postMessage({ type: 'noActiveTab' });
-            return;
-        }
-        const readiness = await this._turn.ensureSessionReady();
-        if (epoch !== this._turn.sendEpoch) {
-            return;
-        }
-        if (!readiness.ok) {
-            // The pane keeps its history, and the reader gets one reason: the specific one when
-            // ensureSessionReady could name it, the generic one only when it could not. Either way
-            // the text goes back into the composer: the pane emptied it before the agent answered.
-            if (!readiness.notified) {
-                this._postMessage({ type: 'addMessage', role: 'assistant', text: t('sessionNotWritable') });
-            }
-            this._postMessage({ type: 'insertInput', text });
-            return;
-        }
-        const imageCount = images?.length ?? 0;
-        this._log(`User message: ${text.slice(0, 80)}${imageCount ? ` [+${imageCount} image(s)]` : ''}`);
-        // This tab's staged pick, and only this tab's: a lookup still running is waited for
-        // rather than sending the anchor. runHermesCommand caps the export at 15 s.
-        if (this._historyStages.current(tabId)) {
-            await this._historyStages.waitFor(tabId);
-            if (epoch !== this._turn.sendEpoch) {
-                return;
-            }
-        }
-        // This tab's own session is a legal source: a reset leaves the agent with no memory of
-        // the very messages the user wants back.
-        const staged = this._historyStages.current(tabId);
-        this._models.snapshotFromProfile();
-        this._turn.promptSessionId = tabId;
-        const imageRefs = images && images.length ? this._attachments.storeImages(images) : undefined;
-        if (imageRefs && imageRefs.length) {
-            // The tab is bound by ensureSessionReady above, so this is the Hermes id the replay
-            // for this conversation will look the images up by.
-            const record = this._session.tabs.find(rec => rec.id === tabId);
-            this._attachments.indexAttachments(
-                {
-                    sessionId: record?.hermesSessionId || tabId,
-                    sessionProfileId: this._session.sessionProfileId,
-                },
-                imageRefs,
-                text,
-            );
-        }
-        if (staged) {
-            // The card is part of the transcript before the question it belongs to, both live
-            // and in the stored file, so a reload reads the same way.
-            const lines = blockMessageLines(staged.ref, staged.messages).join('\n');
-            this._session.saveMessage('history', lines, undefined, undefined, staged.ref);
-            this._postMessage({
-                type: 'addMessage',
-                role: 'history',
-                text: lines,
-                history: staged.ref,
-                sessionId: this._session.activeId,
-            });
-        }
-        this._session.saveOutgoingUser(text, imageRefs);
-        if (epoch !== this._turn.sendEpoch) {
-            return;
-        }
-        // The turn's own blocks: the attached conversation, the tree notice, what was typed, the
-        // images — composed by the runner, which is where the send lives.
-        await this._turn.sendUserTurn(tabId, text, images);
-        if (staged) {
-            this._historyStages.clear(tabId);
-            if (this._session.activeId === tabId) {
-                this._postMessage({ type: 'historyCleared' });
-            }
-        }
-    }
-
-    /**
-     * Text aimed at the running turn.
-     *
-     * Hermes takes `/steer <text>` during a run and delivers it after the current tool batch.
-     * If the turn ended between typing and pressing, the same text goes out as a normal message —
-     * which is why the pane shows nothing itself: the row arrives here, marked or not.
-     */
-    private _handleSteer(text: string): void {
-        const body = (text || '').trim();
-        if (!body) {
-            return;
-        }
-        const acp = this._connection.acp;
-        if (!acp || acp.status !== 'prompting') {
-            this._log('Steer: no turn in flight, sending as a message');
-            this._postMessage({ type: 'addMessage', role: 'user', text: body, sessionId: this._session.activeId });
-            this._enqueueChatOp(() => this._handleUserMessage(body));
-            return;
-        }
-        // Not through the chat-op chain: the running turn's own send holds it until the turn
-        // ends, so a queued steer would only ever arrive after there is nothing left to steer.
-        void (async () => {
-            const sessionId = this._session.activeId;
-            if (await acp.steer(body)) {
-                this._session.saveSteerMessage(body);
-                this._postMessage({ type: 'addMessage', role: 'user', text: body, steer: true, sessionId });
-                return;
-            }
-            this._log('Steer refused by the agent, sending as a message');
-            this._postMessage({ type: 'addMessage', role: 'user', text: body, sessionId });
-            this._enqueueChatOp(() => this._handleUserMessage(body));
-        })();
-    }
-
-    /**
-     * `Send Selection to Hermes` arrives as a command rather than from the composer, so it used to
-     * build its own send: no queue, so it could interleave with a tab switch; no zero-tab guard, so
-     * it stored a message against no tab; and its own readiness check, duplicating the one in
-     * `_handleUserMessage`. It now posts the echo and hands the send to the same queue the composer
-     * uses, where the tab exists, the session is bound and the send epoch is checked.
-     */
-    public async sendText(text: string): Promise<void> {
-        await this._connection.awaitSessionReady();
-        await this._models.awaitSwitch();
-        if (!this._connection.acp) {
-            this._notices.warn(t('hermesNotConnectedConnecting'));
-            await this._connection.connect();
-        }
-        if (!this._connection.acp) {
-            this._notices.warn(t('hermesNotConnected'));
-            return;
-        }
-        if (!this._session.hasOpenChat()) {
-            this._log('Send refused: no chat is open in this window');
-            this._notices.warn(t('noActiveTabHint'));
-            return;
-        }
-        this._enqueueChatOp(async () => {
-            this._postMessage({ type: 'addMessage', role: 'user', text, sessionId: this._session.activeId });
-            await this._handleUserMessage(text);
-        });
     }
 
     /** Commands from extension.ts. The work lives in environment/detection.ts. */
@@ -1040,13 +897,13 @@ export class App implements vscode.WebviewViewProvider {
                 this._env.openExternal(url);
             },
             ready: () => this._onWebviewReady(surface),
-            enqueueChatOp: (op) => this._enqueueChatOp(op),
-            handleUserMessage: (text, images) => this._handleUserMessage(
+            enqueueChatOp: (op) => this._send.enqueue(op),
+            handleUserMessage: (text, images) => this._send.send(
                 text,
                 images as Array<{ mimeType: string; data: string }> | undefined,
             ),
             handleCancel: () => this._turn.cancel(),
-            handleSteer: (text) => this._handleSteer(text),
+            handleSteer: (text) => this._send.steer(text),
             permissionRoot: this._rootPicker.commands,
             handleOpenFile: (path) => this._files.openFile(path),
             handleListFiles: (query, requestId) => this._files.listFiles(query, requestId),
@@ -1130,15 +987,6 @@ export class App implements vscode.WebviewViewProvider {
     }
 
     private _postWebviewLog(line: string, level: LogLevel): void { this._postMessage({ type: 'log', line, level }); }
-
-    private _enqueueChatOp(op: () => Promise<void>): void {
-        this._chatOpChain = this._chatOpChain
-            .then(op)
-            .catch((err) => {
-                const msg = err instanceof Error ? err.message : String(err);
-                this._log(`Chat operation failed: ${msg}`);
-            });
-    }
 
     public insertIntoInput(text: string): void { this._postMessage({ type: 'insertInput', text }); }
 
