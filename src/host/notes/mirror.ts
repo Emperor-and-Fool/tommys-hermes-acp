@@ -3,7 +3,7 @@ import * as path from 'path';
 import { t } from '../i18n';
 import type { AgentNotes } from './notes';
 import type { MirrorLinkRow, MirrorSetup, NotesStore } from './store';
-import { readObsidianVaults } from './obsidian';
+import { askFolderLocation } from './locations';
 import type { EditorChoices } from '../../shared/editor';
 
 /**
@@ -29,16 +29,6 @@ import type { EditorChoices } from '../../shared/editor';
 
 /** The folder the mirror is. Fixed: a reader who knows the name can find it. */
 export const MIRROR_FOLDER = 'PAs - AgentsProfileInfo';
-
-/** One row the user chooses between when the mirror is set up. */
-export interface MirrorChoice {
-    id: string;
-    label: string;
-    /** What the row says beside the label: the folder it will use. */
-    detail?: string;
-    /** The one this extension suggests. */
-    suggested?: boolean;
-}
 
 /** What the mirror needs from outside: the user's answer, the OS, the log, the menu. */
 export interface NotesMirrorHost {
@@ -389,57 +379,26 @@ export class NotesMirror {
     }
 
     /**
-     * Ask where the mirror goes: Obsidian's vaults, Documents, or a folder of the user's own.
+     * Ask where the mirror goes: the shared picker, with the words this feature uses.
      *
-     * Every row answers with the folder that will exist afterwards — the chosen folder is the
-     * *parent* of `PAs - AgentsProfileInfo`, and a picker that shows only the parent leaves the user
-     * guessing which of the two they are choosing. A folder from the OS dialog is confirmed with
-     * that same path before anything is created; "Back" returns to the list.
+     * The folder's name is the whole difference between this question and the SOUL links' one, so
+     * the rows, the confirmation and the "Back" loop live in one place.
      */
-    private async _askLocation(): Promise<string | undefined> {
-        const home = this._host.choices.home();
-        const documents = path.join(home, 'Documents');
-        for (;;) {
-            const choices: MirrorChoice[] = readObsidianVaults(this._platform, home, this._env)
-                .map((vault, index) => ({
-                    id: vault.path,
-                    label: vault.name,
-                    detail: path.join(vault.path, MIRROR_FOLDER),
-                    suggested: index === 0,
-                }));
-            choices.push({
-                id: 'documents',
-                label: t('notesMirrorDocuments'),
-                detail: path.join(documents, MIRROR_FOLDER),
-            });
-            choices.push({ id: 'choose', label: t('notesMirrorChoose') });
-
-            const picked = await this._host.choices.pick(t('notesMirrorTitle'), choices);
-            if (!picked) {
-                return undefined;
-            }
-            if (picked === 'documents') {
-                return documents;
-            }
-            if (picked !== 'choose') {
-                return picked;
-            }
-            const chosen = await this._host.choices.pickFolder(t('notesMirrorChoose'), home);
-            if (!chosen) {
-                return undefined;
-            }
-            const answer = await this._host.choices.ask(
-                t('notesMirrorConfirm', path.join(chosen, MIRROR_FOLDER)),
-                [t('notesMirrorCreateHere'), t('notesMirrorBack')],
-            );
-            if (answer === t('notesMirrorCreateHere')) {
-                return chosen;
-            }
-            if (!answer) {
-                return undefined;
-            }
-            // "Back": the list again, with nothing created.
-        }
+    private _askLocation(): Promise<string | undefined> {
+        return askFolderLocation(
+            this._host.choices,
+            MIRROR_FOLDER,
+            {
+                title: t('notesMirrorTitle'),
+                documents: t('notesMirrorDocuments'),
+                choose: t('notesMirrorChoose'),
+                confirm: folder => t('notesMirrorConfirm', folder),
+                createHere: t('notesMirrorCreateHere'),
+                back: t('notesMirrorBack'),
+            },
+            this._platform,
+            this._env,
+        );
     }
 
     /** A renamed agent: move our own link to the new name, or say what stands in the way. */

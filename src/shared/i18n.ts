@@ -402,6 +402,17 @@ export interface LocaleStrings {
     notesAskDoIt: string;
     notesAskLater: string;
     notesAskNever: string;
+    soulsAskMessage: string;
+    soulsAskChoose: string;
+    soulsFolderTitle: string;
+    soulsCreated: string;
+    soulsFolderFailed: string;
+    soulsRealEntry: string;
+    soulsNotOurs: string;
+    soulsNameTaken: string;
+    soulsLinkFailed: string;
+    soulsNoSoul: string;
+    soulsRootLabel: string;
     memorySizeTitle: string;
     memorySizeRecommended: string;
     memorySizeKeep: string;

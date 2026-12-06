@@ -38,6 +38,8 @@ import { createEditorFiles } from './editor/files';
 import { createEditorFolders } from './editor/folders';
 import { createEditorNotices } from './editor/notices';
 import { createEditorChoices } from './editor/choices';
+import { SoulsLinks } from './souls/links';
+import { SoulsStore } from './souls/store';
 import { createEditorSettings } from './editor/settings';
 import { createEditorStatusBar } from './editor/statusBar';
 import type { EditorLog } from '../shared/editor';
@@ -139,6 +141,9 @@ export class App implements vscode.WebviewViewProvider {
     private _mirror: NotesMirror;
     /** How much memory the current agent may keep: shown, chosen, and set through Hermes' CLI. */
     private _size: MemorySize;
+
+    /** Hermes' own SOUL files, reachable from a folder the user picked. */
+    private _souls: SoulsLinks;
 
     /** The tab list, the active id, the transcript, the hidden rows, the scope and the store. */
     private _session!: Sessions;
@@ -441,6 +446,17 @@ export class App implements vscode.WebviewViewProvider {
         this._notes = new AgentNotes(notesStore, notesHost);
         this._mirror = new NotesMirror(notesStore, this._notes, notesHost);
         this._size = new MemorySize(notesHost);
+        // The SOUL links reuse the words, the picker and the log the notes feature already has. Its
+        // own store and its own folder, a sibling of the mirror's — never inside it.
+        this._souls = new SoulsLinks(new SoulsStore(this._historyDir), {
+            log: (line: string) => this._log(line),
+            info: (message: string) => this._notices.info(message),
+            choices: notesHost.choices,
+            agents: () => this._profiles.agents(),
+            currentAgentName: () => this._profiles.agentNameFor(this._session.sessionProfileId),
+            otherWindowLive: () => this._presence.live().length > 0,
+            openDocument: (filePath: string) => createEditorFiles().open(filePath),
+        });
         this._mirror.repairOnStart();
         // Announced before anything asks who may run what: the pickers read the other windows'
         // rows through `_presence.live()`, and this instance's own row is what they see there.
@@ -609,6 +625,9 @@ export class App implements vscode.WebviewViewProvider {
             // first-run question waits for this moment, when another window can be seen at all.
             this._notes.ensure(this._session.sessionProfileId);
             void this._mirror.askIfDue();
+            // Hermes' SOUL files, at the same moment and for the same reason: a connect is when
+            // this window knows it is not the only one, and a new agent gets its link here.
+            void this._souls.onAgentActive();
         });
 
         context.subscriptions.push(
