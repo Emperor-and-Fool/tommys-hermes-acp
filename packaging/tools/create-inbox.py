@@ -99,6 +99,33 @@ def main(argv):
         'example': example,
         'exampleLine': json.dumps(example, separators=(',', ':')),
         'exampleReceiptLine': json.dumps(receipt, separators=(',', ':')),
+        'claudeCodeListener': {
+            'what': 'A Claude Code session can stay reachable. Its Monitor tool runs a background '
+                    'shell command, and every line that command prints becomes a notification in '
+                    'that session.',
+            'start': [
+                'Start one Monitor per inbox. Its command loops: every 5 seconds run '
+                f'"{reader} <party> --json".',
+                'The reader prints nothing when nothing is unread, and one compact envelope per '
+                'line otherwise. For each envelope, print one short line of your own — sender, '
+                'id, and the first ~150 characters of the body — but only for an id you have not '
+                'printed before. The log is append-only, so the ids already seen are enough to '
+                'stop repeats.',
+                'Print an error line for output that is neither an envelope nor the "nothing '
+                'unread" notice (the plain form prints that notice; --json prints nothing at all '
+                'when empty). A reader that breaks silently looks exactly like an empty inbox.',
+                'A Monitor expires after at most 30 minutes (timeout_ms 1800000): the session '
+                'gets one notice, and starts it again.',
+                'A Monitor lives only as long as its session. A new chat has no listener until '
+                'that chat starts one.',
+            ],
+            'oneReply': 'For a single expected reply, one Monitor — or one foreground call — '
+                        f'running "{reader} <party> --wait --timeout <S> --json" is enough: it '
+                        'prints the message and exits.',
+            'acknowledge': 'A listener only notifies. The message stays unread until the session '
+                           f'runs "{reader} <party> --ack <id>", so acknowledge as the receipt '
+                           'rule above says once you have handled it.',
+        },
     }
 
     os.makedirs(mail_dir, exist_ok=True)
