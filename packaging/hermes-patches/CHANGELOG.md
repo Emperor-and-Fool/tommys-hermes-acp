@@ -5,6 +5,15 @@ when it is missing. The series exists because the extension calls three ACP exte
 upstream Hermes does not ship; it stays here until they live on a hermes-agent fork branch with an
 upstream PR.
 
+**0004 (Desktop only).** `hermes://open/<sessionId>?voice=1` opens a session and starts its voice
+conversation in one link. It is a renderer change (`apps/desktop/src/app/contrib/hooks/
+use-desktop-integrations.ts`): after the deep link's `navigate(path)`, `payload.params.voice === '1'`
+calls `requestVoiceConversationStart()` — the same call the wake path makes — so the Desktop's own mic
+opens in the session it just navigated to. It only takes effect in a **rebuilt** Desktop
+(`hermes desktop --build-only`, ~25 s here); the Python side is untouched, so it needs no restart of
+the gateway. Speech output remains `voice.auto_tts` (false on iris), so a spoken turn can be answered
+in text.
+
 Apply the set the installed Hermes version needs — *Which set a given install needs* below has the
 table. The checkout is `~/.hermes/hermes-agent` on Linux and `%LOCALAPPDATA%\hermes\hermes-agent`
 on Windows:
