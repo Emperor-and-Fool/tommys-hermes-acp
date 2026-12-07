@@ -592,8 +592,11 @@ def _trigger_prompt(trigger_id, profile, kind='main'):
 
 
 def _new_paused_job(profile, name, schedule, prompt, deliver):
+    # catch_up ON: a one-shot due while the host is down is otherwise booked "missed" and retired,
+    # and the run never happens (proved 2026-12-07: a reminder due 19:46 during a machine move was
+    # dropped at the 20:25 boot). With catch-up on, the same one-shot fired 6 minutes late.
     job = toolbox.create_cron_job(profile, name, schedule, prompt=prompt, paused=True,
-                                 deliver=deliver, catch_up=False)
+                                 deliver=deliver, catch_up=True)
     job_id = str(job.get('id') or '').strip()
     if not job_id:
         raise toolbox.ToolboxError('hermes made no job {!r}'.format(name))
@@ -915,7 +918,7 @@ def reschedule_trigger(profile, job_id, in_=None, at=None):
         profile, 'AimAssist · trigger {} · follow-up'.format(trigger_id),
         target.isoformat(timespec='seconds'),
         prompt=_trigger_prompt(trigger_id, profile, kind='followup'),
-        deliver=entry.get('delivery') or None, catch_up=False)
+        deliver=entry.get('delivery') or None, catch_up=True)
     followup_id = str(followup.get('id') or '')
     if not followup_id:
         raise toolbox.ToolboxError('hermes made no follow-up job for {}'.format(trigger_id))
