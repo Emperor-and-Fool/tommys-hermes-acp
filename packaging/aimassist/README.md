@@ -177,11 +177,55 @@ Tools (identical names to the library, arguments without `profile`):
 | `create_project` | `name`, `folder` | the project; `created` false when the name already exists (primary folder left as stored) |
 | `create_session` | `title`, `cwd` | the session; `project` or a `warning` when the folder belongs to no project; `created` false when the title exists (cwd left as stored) |
 | `find_sessions` | `title` and/or `project` (at least one) | the matching sessions, newest first |
-| `create_cron_job` | `name`, `schedule`, and optionally `script`, `no_agent`, `prompt`, `workdir`, `catch_up`, `grace_minutes`, `paused`, `deliver` | the job; `created` false when the name already exists |
+| `create_cron_job` | `name`, `schedule`, and optionally `script`, `no_agent`, `prompt`, `workdir`, `catch_up`, `grace_minutes`, `paused`, `deliver`, `repeat` | the job; `created` false when the name already exists |
+| `request_trigger` | the catalogue's fields for the type, plus `type` | the pending request and the approval command; creates nothing |
+| `read_trigger` | `job_id` | the approved message, verified against the register; a refusal otherwise |
 
 A tool failure comes back as an MCP tool result with `isError: true` and one readable sentence — not
 as a protocol error, so the agent can read it and try again. Run it by hand to check a registration:
 `printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | python3 mcp_server.py --profile iris`.
+
+## Triggers: the agent asks, the user approves, the code verifies
+
+A cron prompt lives in `<profile>/cron/jobs.json`, and every agent on this host runs as the same OS
+user with the cronjob tool — so a stored prompt is text the agent could have written itself. Triggers
+do not try to lock that out; they make it detectable, and the agent never acts on text it could have
+changed.
+
+The **catalogue** is code (`TRIGGER_TYPES` in `triggers.py`): a type is an entry, its fields are the
+request's arguments. Today one type: `reminder` (`task`, `goal`, `schedule`, optional `deliver`).
+
+1. **Ask** — `request_trigger` (MCP only). Validated against the catalogue, stored as pending in
+   `<app>/aimassist/pending/<request-id>.json`. Nothing runs, nothing is scheduled; the answer gives
+   the `request_id` and the exact approval command. The agent has no tool that approves.
+2. **Approve** — the user, from a shell, never an agent:
+
+   ```
+   cli.py pending                                    # what is waiting
+   cli.py approve <request-id> --deliver bot-chat:iris
+   ```
+
+   Approval creates the job **paused** with a provisional name, renames it to carry its own job id
+   (`AimAssist · trigger <job-id>`), writes the message to
+   `<app>/profiles/<uuid>/triggers/<job-id>.json`, records its sha256 in `<app>/aimassist/register.json`
+   — a file outside every profile — and only then resumes the job. A failure after creation removes
+   the job again and marks the request failed.
+3. **Read** — `read_trigger` (MCP) / `cli.py read-trigger` when the job fires. The prompt carries the
+   id and nothing else: `Run AimAssist trigger <id>.` The message is returned only if its hash still
+   matches the register; a changed or deleted message is **refused**, and the refusal says to report
+   it and not act.
+
+The `<uuid>` is the extension's folder id for a profile: `<app>/profiles.json` maps
+`agentName` → `sessionProfileId` (`<app>` = `~/.local/share/emperorandfool.tommys-hermes-acp`,
+overridable with `AIMASSIST_APP_DIR`). The message sits beside `notes/` in `profiles/<uuid>/triggers/`,
+never inside `notes/` (that folder is mirrored to Obsidian).
+
+Hashes are taken over canonical JSON (sorted keys, no incidental whitespace), so reformatting the
+file still verifies and any content change does not.
+
+Note from the first end-to-end run: a cron-triggered agent turn on this host is offered **no** MCP
+servers — its tool search finds no `aimassist` source — so the CLI door is the one that fires in
+practice, and the prompt names both. Both doors call the same function.
 
 ## Output and exit codes
 

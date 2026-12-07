@@ -431,6 +431,7 @@ def _job_payload(job, created):
         'grace_minutes': job.get('grace_minutes'),
         'deliver': job.get('deliver'),
         'paused': str(job.get('state') or '') == 'paused' or job.get('enabled') is False,
+        'repeat': (job.get('repeat') or {}).get('times'),
         'created': created,
     }
 
@@ -452,7 +453,8 @@ def _with_delivery_note(payload, requested):
 
 
 def create_cron_job(profile, name, schedule, script=None, no_agent=False, prompt=None,
-                    workdir=None, catch_up=None, grace_minutes=None, paused=False, deliver=None):
+                    workdir=None, catch_up=None, grace_minutes=None, paused=False, deliver=None,
+                    repeat=None):
     """A Hermes cron job on this profile, titled `name`, made once.
 
     Names are the key: a job that already carries this exact name is returned untouched, so an
@@ -476,6 +478,13 @@ def create_cron_job(profile, name, schedule, script=None, no_agent=False, prompt
         workdir = _norm(_text(workdir, 'the work directory'))
         if not os.path.isdir(workdir):
             raise ToolboxError('hermes cron refuses a workdir that does not exist: {}'.format(workdir))
+    if repeat is not None:
+        try:
+            repeat = int(repeat)
+        except (TypeError, ValueError):
+            raise ToolboxError('repeat must be a whole number of runs')
+        if repeat < 1:
+            raise ToolboxError('repeat must be at least 1')
     if grace_minutes is not None:
         try:
             grace_minutes = int(grace_minutes)
@@ -506,6 +515,8 @@ def create_cron_job(profile, name, schedule, script=None, no_agent=False, prompt
         argv.append('--paused')
     if deliver:
         argv += ['--deliver', _text(deliver, 'the delivery target')]
+    if repeat is not None:
+        argv += ['--repeat', str(repeat)]
 
     output = hermes(argv, profile)
     job = _job_named(profile, name)

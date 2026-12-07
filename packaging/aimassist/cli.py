@@ -10,6 +10,10 @@ envelope — every step lives in toolbox.py, so the agent-facing MCP door (later
   cli.py find-sessions  --profile iris --project "Weeklies Planned 2026"
   cli.py create-cron-job --profile iris --name "AimAssist · week session" --schedule "5 0 * * 1" \
          --script aimassist/week_session.py --no-agent --catch-up on --grace-minutes 720
+  cli.py pending                                     # trigger requests waiting for the user
+  cli.py approve <request-id> --deliver bot-chat:iris  # the user only; never an agent
+  cli.py read-trigger --profile iris --job <trigger-id>
+  cli.py trigger-types                               # the catalogue
 
 Answers, on stdout, always one object:
 
@@ -29,6 +33,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import toolbox
+import triggers
 
 
 def build_parser():
@@ -68,6 +73,21 @@ def build_parser():
     cron.add_argument('--paused', action='store_true', help='create it paused')
     cron.add_argument('--deliver', help='delivery target; omit for Hermes\' default (origin)')
 
+    pending = commands.add_parser('pending', help='trigger requests waiting for the user')
+    pending.add_argument('--profile', help='only this profile\'s requests')
+
+    approve = commands.add_parser(
+        'approve', help='approve a pending trigger request (the user runs this, never an agent)')
+    approve.add_argument('request_id', help='the request id request_trigger answered')
+    approve.add_argument('--deliver', help='delivery target for the run\'s answer, e.g. bot-chat:iris')
+
+    read = commands.add_parser('read-trigger', help='the approved message for a trigger job')
+    read.add_argument('--profile', required=True, help="the agent's profile, e.g. iris")
+    read.add_argument('--job', required=True, help='the trigger id the prompt carried')
+
+    types = commands.add_parser('trigger-types', help='the catalogue: types and their fields')
+    types.add_argument('--type', help='one type only')
+
     return parser
 
 
@@ -84,6 +104,15 @@ def main(argv):
                 no_agent=args.no_agent, prompt=args.prompt, workdir=args.workdir,
                 catch_up=None if args.catch_up is None else args.catch_up == 'on',
                 grace_minutes=args.grace_minutes, paused=args.paused, deliver=args.deliver)
+        elif args.function == 'pending':
+            result = triggers.pending_requests(args.profile)
+        elif args.function == 'approve':
+            result = triggers.approve(args.request_id, deliver=args.deliver)
+        elif args.function == 'read-trigger':
+            result = triggers.read_trigger(args.profile, args.job)
+        elif args.function == 'trigger-types':
+            result = triggers.TRIGGER_TYPES if args.type is None else {
+                args.type: triggers.TRIGGER_TYPES.get(args.type, 'unknown type')}
         else:
             result = toolbox.find_sessions(args.profile, title=args.title, project=args.project)
     except toolbox.ToolboxError as exc:
