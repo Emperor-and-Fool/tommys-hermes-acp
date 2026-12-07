@@ -16,5 +16,6 @@
     "schedule": "50 4 * * *",
     "catch_up": true,
     "grace_minutes": 720
-  }
+  },
+  "voice": "nl-NL-ColetteNeural"
 }

@@ -102,6 +102,24 @@ def build_parser():
     done.add_argument('--job', required=True, help='the trigger id')
     done.add_argument('--note', help='one line on what was done')
 
+    say = commands.add_parser('speak', help='say one short line on the default sink')
+    say.add_argument('--profile', required=True, help="the agent's profile, e.g. iris")
+    say.add_argument('--text', required=True, help='what to say')
+    say.add_argument('--voice', help='edge-tts voice; default from templates.json')
+
+    week = commands.add_parser('week-session', help="this week's session, created if missing")
+    week.add_argument('--profile', required=True, help="the agent's profile, e.g. iris")
+
+    write = commands.add_parser('write-to-session', help="your message into a session's transcript")
+    write.add_argument('--profile', required=True, help="the agent's profile, e.g. iris")
+    write.add_argument('--session', required=True, help='the session id')
+    write.add_argument('--text', required=True, help='your message')
+
+    openx = commands.add_parser('open-desktop', help='open the Desktop on a session (and its mic)')
+    openx.add_argument('--profile', required=True, help="the agent's profile, e.g. iris")
+    openx.add_argument('--session', required=True, help='the session id')
+    openx.add_argument('--no-voice', action='store_true', help='open the session without the microphone')
+
     chat = commands.add_parser('read-bot-chat', help="the tail of this profile's Bot Chat")
     chat.add_argument('--profile', required=True, help="the agent's profile, e.g. iris")
     chat.add_argument('--limit', type=int, help='how many messages, default 8')
@@ -140,6 +158,14 @@ def main(argv):
             result = triggers.reschedule_trigger(args.profile, args.job, in_=args.minutes, at=args.at)
         elif args.function == 'mark-done':
             result = triggers.mark_trigger_done(args.profile, args.job, note=args.note)
+        elif args.function == 'speak':
+            result = toolbox.speak(args.profile, args.text, voice=args.voice)
+        elif args.function == 'week-session':
+            result = toolbox.week_session(args.profile)
+        elif args.function == 'write-to-session':
+            result = toolbox.write_to_session(args.profile, args.session, args.text)
+        elif args.function == 'open-desktop':
+            result = toolbox.open_desktop(args.profile, args.session, voice=not args.no_voice)
         elif args.function == 'read-bot-chat':
             result = triggers.read_bot_chat(args.profile, limit=args.limit,
                                             since_minutes=args.since_minutes)

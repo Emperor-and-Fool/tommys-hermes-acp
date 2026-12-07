@@ -82,7 +82,36 @@ DELIVERIES = {
         'how': ('First ask — one short question — whether the user has time for a briefing. Then give '
                 'the report in your own words, and be there for their questions.'),
     },
+    'desktop_voice': {
+        'label': "say hello, open this week's session, write there, hand over the microphone",
+        'available': True,
+        'interactive': True,
+        'how': ('You do it yourself, one tool call after another, aware of each step: speak a short '
+                'opening out loud, make sure this week\'s session exists, write your message into it, '
+                'then open the Desktop on that session with its microphone. After that the user talks '
+                'and you answer in TEXT in that session — nothing is spoken back. The target is the '
+                'week session ("<year> W<week> actions"), never Bot Chat.'),
+    },
 }
+
+# The step list a desktop_voice message carries: tools in the order they are meant to be called.
+DESKTOP_VOICE_STEPS = [
+    {'step': 1, 'tool': 'speak',
+     'do': 'Say your short opening out loud, in your own words — two sentences at most. '
+           'This is the only spoken part of the whole trigger.'},
+    {'step': 2, 'tool': 'week_session',
+     'do': "Make sure this week's session exists ('<year> W<week> actions' in '<year> Weeklies "
+           "Planned'); it returns the session id you need next."},
+    {'step': 3, 'tool': 'write_to_session',
+     'do': 'Put YOUR message into that session — your own words in the transcript, before the '
+           'microphone opens, so it is the first thing he sees.'},
+    {'step': 4, 'tool': 'open_desktop',
+     'do': "Open the Desktop on that session with voice=True: it navigates there (so the session is "
+           "re-read and your message shows), then starts the Desktop's own voice conversation."},
+    {'step': 5, 'tool': '(nothing)',
+     'do': 'Stop and be there. He talks, you answer in TEXT in that session. Say nothing out loud; '
+           'if he says "stop" the voice conversation ends.'},
+]
 
 WHENS = {
     'at': {
@@ -185,6 +214,14 @@ INTAKE = {
                  'the run retry and fall back.'),
     },
 }
+
+
+# How each type may be handed over; the type names its default, the requester may pick another.
+DELIVERY_CHOICES = {
+    'reminder': ('one_way', 'desktop_voice'),
+    'briefing': ('briefing', 'desktop_voice', 'one_way'),
+}
+DELIVERY_DEFAULT = {'reminder': 'one_way', 'briefing': 'briefing'}
 
 
 class TriggerRefused(toolbox.ToolboxError):
@@ -500,12 +537,20 @@ def validate_request(trigger_type, fields):
                                            .format(len(instruction)))
             stored['instruction'] = instruction
 
+    delivery = str(fields.get('delivery') or '').strip()
+    if delivery:
+        choices = DELIVERY_CHOICES.get(trigger_type, ())
+        if delivery not in choices:
+            raise toolbox.ToolboxError('{} can be delivered as {}; not {!r}'
+                                       .format(trigger_type, ', '.join(choices), delivery))
+        stored['delivery'] = delivery
+
     if trigger_type == 'reminder':
         stored.update(_validate_reminder(fields))
-        allowed = {'goal', 'instruction', 'task', 'schedule', 'at', 'deliver'}
+        allowed = {'goal', 'instruction', 'task', 'schedule', 'at', 'deliver', 'delivery'}
     else:
         stored.update(_validate_briefing(fields))
-        allowed = {'goal', 'instruction', 'reports', 'when', 'deliver'}
+        allowed = {'goal', 'instruction', 'reports', 'when', 'deliver', 'delivery'}
     unknown = sorted(set(fields) - allowed)
     if unknown:
         raise toolbox.ToolboxError('{} takes no field {}; its fields are: {}'
@@ -619,8 +664,9 @@ def approve(request_id, deliver=None):
     profile = str(record.get('profile') or '').strip()
     trigger_type = str(record.get('type') or '').strip()
     fields = validate_request(trigger_type, record.get('fields') or {})
+    delivery_block = str(fields.get('delivery') or DELIVERY_DEFAULT[trigger_type])
     deliver = ((str(deliver).strip() if deliver else None) or fields.get('deliver')
-               or ('bot-chat:{}'.format(profile) if trigger_type == 'briefing' else None))
+               or ('bot-chat:{}'.format(profile) if delivery_block == 'briefing' else None))
 
     jobs = {}
     created = []
@@ -677,10 +723,11 @@ def approve(request_id, deliver=None):
             'approved_at': _now_iso(),
             'goal': fields['goal'],
             'instruction': fields.get('instruction'),
-            'delivery': {'block': TYPES[trigger_type]['delivery'],
-                         'how': DELIVERIES[TYPES[trigger_type]['delivery']]['how']},
+            'delivery': {'block': delivery_block, 'how': DELIVERIES[delivery_block]['how']},
             'window': window_note,
         }
+        if delivery_block == 'desktop_voice':
+            message['steps'] = DESKTOP_VOICE_STEPS
         if trigger_type == 'reminder':
             message['fields'] = fields
         else:
@@ -710,7 +757,7 @@ def approve(request_id, deliver=None):
             'approved_at': message['approved_at'],
             'file': file_path,
             'delivery': deliver,
-            'delivery_block': TYPES[trigger_type]['delivery'],
+            'delivery_block': delivery_block,
             'reports': fields.get('reports'),
             'window': window_note,
             'jobs': jobs,

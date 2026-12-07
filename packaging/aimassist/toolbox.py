@@ -24,6 +24,8 @@ the `hermes` launcher, so Hermes' own interpreter and modules are what execute.
 """
 
 import contextlib
+import glob
+import hashlib
 import json
 import os
 import shutil
@@ -527,5 +529,193 @@ def create_cron_job(profile, name, schedule, script=None, no_agent=False, prompt
     return _with_delivery_note(_job_payload(job, created=True), deliver)
 
 
+# --------------------------------------------------------------------------------------------
+# The PA's own hands: speak, the week session, a message in it, and the Desktop with its mic
+# --------------------------------------------------------------------------------------------
+
+SPEAK_VOICE_FALLBACK = 'nl-NL-ColetteNeural'
+SPEAK_RETRIES = 3
+
+
+def _aimassist_config(profile):
+    """The filled templates.json beside this module, when the profile has one."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for candidate in (os.path.join(here, 'templates.json'),
+                      os.path.join(profile_home(profile), 'scripts', 'aimassist', 'templates.json')):
+        if os.path.isfile(candidate):
+            try:
+                with open(candidate, 'r', encoding='utf-8') as handle:
+                    value = json.load(handle)
+                return value if isinstance(value, dict) else {}
+            except (OSError, ValueError):
+                return {}
+    return {}
+
+
+def _edge_tts():
+    """The edge-tts binary: env override, PATH, or a Hermes environment's venv."""
+    override = os.environ.get('AIMASSIST_EDGE_TTS', '').strip()
+    if override:
+        return override
+    found = shutil.which('edge-tts')
+    if found:
+        return found
+    for pattern in (os.path.expanduser('~/.hermes/installs/*/environments/*/venv/bin/edge-tts'),):
+        matches = sorted(glob.glob(pattern))
+        if matches:
+            return matches[-1]
+    raise ToolboxError('edge-tts not found (set AIMASSIST_EDGE_TTS to it)')
+
+
+def speak(profile, text, voice=None):
+    """Say one short line out loud on the default sink; cached by voice+text, retried.
+
+    The route the PA's own voice loop proved: edge-tts writes an mp3, pw-play plays it to whatever
+    the system default sink is — no device is ever named here. Speech is the ONE spoken thing in a
+    desktop_voice trigger: the conversation itself is text.
+    """
+    text = _text(text, 'the text')
+    config = _aimassist_config(profile)
+    voice = _text(voice, 'the voice') if voice else (config.get('voice') or SPEAK_VOICE_FALLBACK)
+    scratch = os.path.join(profile_home(profile), 'cache', 'scratch')
+    os.makedirs(scratch, exist_ok=True)
+    digest = hashlib.sha1((voice + text).encode('utf-8')).hexdigest()[:12]
+    path = os.path.join(scratch, 'aimassist_speak_{}.mp3'.format(digest))
+
+    if not (os.path.isfile(path) and os.path.getsize(path) > 2000):
+        last = ''
+        for attempt in range(1, SPEAK_RETRIES + 1):
+            done = subprocess.run([_edge_tts(), '--voice', voice, '--text', text,
+                                   '--write-media', path], capture_output=True, text=True,
+                                  timeout=180)
+            if done.returncode == 0 and os.path.isfile(path) and os.path.getsize(path) > 2000:
+                break
+            last = (done.stderr or done.stdout or '').strip().splitlines()[-1:] or ['no output']
+            last = last[0] if isinstance(last, list) else last
+            time.sleep(1)
+        else:
+            raise ToolboxError('edge-tts produced no audio in {} tries ({}); is the network up?'
+                               .format(SPEAK_RETRIES, last))
+
+    player = shutil.which('pw-play')
+    if not player:
+        raise ToolboxError('pw-play not found: no audio route to the default sink')
+    played = subprocess.run([player, path], capture_output=True, text=True, timeout=300)
+    if played.returncode != 0:
+        raise ToolboxError('pw-play failed ({}): {}'.format(
+            played.returncode, (played.stderr or '').strip()[:200]))
+    return {'ok': True, 'spoke': text[:120], 'voice': voice, 'audio': path}
+
+
+def week_session(profile, today=None):
+    """This week's session, created if missing: "<year> W<week> actions" in "<year> Weeklies Planned"."""
+    import datetime as _dt
+    day = today or _dt.date.today()
+    iso_year, iso_week, _ = day.isocalendar()
+    config = _aimassist_config(profile)
+    location = config.get('location') or ''
+    agent = config.get('agent') or profile
+    layout = config.get('layout') or '{location}/AimAssist/{agent}/{year}WEPLA'
+    folder = layout.format(location=location, agent=agent, year=iso_year)
+    project_name = (config.get('project_name') or '{year} Weeklies Planned').format(year=iso_year)
+    title = (config.get('week_title') or '{year} W{week} actions').format(year=iso_year, week=iso_week)
+    project = create_project(profile, project_name, folder)
+    session = create_session(profile, title, folder)
+    return {'year': iso_year, 'week': iso_week, 'folder': folder,
+            'project': project, 'session': session}
+
+
+def write_to_session(profile, session_id, text):
+    """Put one message from the PA into a session's transcript, as the assistant's own words.
+
+    The row goes straight into the profile's state.db (the same table the Desktop renders); the
+    Desktop shows it when the session is (re-)opened, which is why open_desktop() opens the session
+    twice — once to load it, once with the microphone. The gateway's in-memory history learns of it
+    only on the next re-read; this is text, not a model turn.
+    """
+    session_id = _safe_session_id(session_id)
+    text = _text(text, 'the text')
+    db = os.path.join(profile_home(profile), 'state.db')
+    if not os.path.isfile(db):
+        raise ToolboxError('no session store at {}'.format(db))
+    conn = sqlite3.connect(db, timeout=15.0)
+    try:
+        row = conn.execute("SELECT id, title FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        if row is None:
+            raise ToolboxError('no session {} in {}'.format(session_id, db))
+        cur = conn.execute(
+            "INSERT INTO messages (session_id, role, content, timestamp, active) "
+            "VALUES (?, 'assistant', ?, strftime('%s','now')*1.0, 1)", (session_id, text))
+        conn.commit()
+        message_id = cur.lastrowid
+    finally:
+        conn.close()
+    return {'ok': True, 'session_id': session_id, 'title': row[1], 'message_id': message_id,
+            'note': 'visible when the session is opened or re-opened (open_desktop does that)'}
+
+
+def _safe_session_id(value):
+    text = str(value or '').strip()
+    if not text or any(ch not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-'
+                       for ch in text):
+        raise ToolboxError('{!r} is not a session id'.format(value))
+    return text
+
+
+def desktop_bin(profile=None):
+    """The Hermes Desktop binary: env override, then the install's packaged app.
+
+    HERMES_HOME is NOT the install root (under a profile it names the profile folder), so the
+    candidates are the home-based install and, when a profile is known, the profile's grandparent +
+    ``hermes-agent``.
+    """
+    override = os.environ.get('AIMASSIST_DESKTOP_BIN', '').strip()
+    if override:
+        return override
+    roots = [os.path.join(os.path.expanduser('~'), '.hermes')]
+    if profile:
+        with contextlib.suppress(ToolboxError):
+            roots.append(os.path.dirname(os.path.dirname(profile_home(profile))))
+    candidates = [os.path.join(root, 'hermes-agent', 'apps', 'desktop', 'release', 'linux-unpacked',
+                               'Hermes') for root in roots]
+    for path in candidates:
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    raise ToolboxError('Hermes Desktop not found (set AIMASSIST_DESKTOP_BIN to it)')
+
+
+def open_desktop(profile, session_id, voice=True):
+    """Open Hermes Desktop on THAT session — and with ``voice``, its microphone too.
+
+    Two launches on purpose: the first (``hermes://open/<id>``) navigates the app to the session,
+    which makes it re-read the transcript — that is how a message written with write_to_session
+    becomes visible — and the second (``?voice=1``, patch 0004) starts the Desktop's own voice
+    conversation on it. A cold start passes ``--profile=<p>`` so the app serves the PA's own
+    sessions; the app does not rewrite the user's active profile.
+    """
+    session_id = _safe_session_id(session_id)
+    binary = desktop_bin(profile)
+    log = os.path.join(profile_home(profile), 'cache', 'scratch', 'aimassist_desktop.log')
+    os.makedirs(os.path.dirname(log), exist_ok=True)
+
+    def launch(url, cold):
+        argv = [binary] + ([f'--profile={profile}'] if cold else []) + [url]
+        with open(log, 'a', encoding='utf-8') as handle:
+            subprocess.Popen(argv, stdout=handle, stderr=handle, stdin=subprocess.DEVNULL,
+                             start_new_session=True)
+
+    running = bool(subprocess.run(['pgrep', '-f', 'linux-unpacked/Hermes'],
+                                  capture_output=True, text=True).stdout.strip())
+    plain = 'hermes://open/{}'.format(session_id)
+    launch(plain, cold=not running)
+    opened = 'session'
+    if voice:
+        time.sleep(2.0)
+        launch(plain + '?voice=1', cold=False)
+        opened = 'session+voice'
+    return {'ok': True, 'session_id': session_id, 'opened': opened,
+            'already_running': running, 'binary': binary, 'log': log}
+
+
 __all__ = ['ToolboxError', 'create_project', 'create_session', 'find_sessions', 'create_cron_job',
-           'profile_home']
+           'profile_home', 'speak', 'week_session', 'write_to_session', 'desktop_bin', 'open_desktop']

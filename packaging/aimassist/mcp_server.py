@@ -302,6 +302,64 @@ TOOLS = [
         },
     },
     {
+        'name': 'speak',
+        'description': (
+            'Say one short line out loud on the system default sink (edge-tts → pw-play, cached). Use '
+            'it for a live opening only; a conversation with the user is text.'
+        ),
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'text': {'type': 'string', 'description': 'What to say, in your own words. Keep it short.'},
+                'voice': {'type': 'string', 'description': 'Optional edge-tts voice; default from templates.json.'},
+            },
+            'required': ['text'],
+            'additionalProperties': False,
+        },
+    },
+    {
+        'name': 'week_session',
+        'description': (
+            "This week's session, created if missing: '<year> W<week> actions' in '<year> Weeklies "
+            "Planned', with its folder. Returns the session id the other tools need."
+        ),
+        'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
+    },
+    {
+        'name': 'write_to_session',
+        'description': (
+            "Put YOUR message into a session's transcript, as your own words. It appears when the "
+            "Desktop opens or re-opens that session (open_desktop does that); it is text, not a turn."
+        ),
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'session_id': {'type': 'string', 'description': 'The session id (week_session returns it).'},
+                'text': {'type': 'string', 'description': 'Your message.'},
+            },
+            'required': ['session_id', 'text'],
+            'additionalProperties': False,
+        },
+    },
+    {
+        'name': 'open_desktop',
+        'description': (
+            'Open Hermes Desktop on that session; with voice=true it also starts the Desktop\'s own '
+            'voice conversation there (the session is opened once to re-read it — so a message written '
+            'beforehand shows — and once with ?voice=1). A cold start uses --profile so it serves this '
+            "PA's sessions."
+        ),
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'session_id': {'type': 'string', 'description': 'The session to open.'},
+                'voice': {'type': 'boolean', 'description': 'Also open the microphone. Default true.'},
+            },
+            'required': ['session_id'],
+            'additionalProperties': False,
+        },
+    },
+    {
         'name': 'trigger_types',
         'description': (
             'The catalogue: the trigger types, the report/delivery/window blocks they are built from, '
@@ -364,6 +422,17 @@ class Server:
                                           since_minutes=arguments.get('since_minutes'))
         if name == 'trigger_types':
             return triggers.catalogue()
+        if name == 'speak':
+            return toolbox.speak(self.profile, arguments.get('text'), voice=arguments.get('voice'))
+        if name == 'week_session':
+            return toolbox.week_session(self.profile)
+        if name == 'write_to_session':
+            return toolbox.write_to_session(self.profile, arguments.get('session_id'),
+                                            arguments.get('text'))
+        if name == 'open_desktop':
+            voice = arguments.get('voice')
+            return toolbox.open_desktop(self.profile, arguments.get('session_id'),
+                                        voice=True if voice is None else bool(voice))
         raise toolbox.ToolboxError('unknown tool {!r}'.format(name))
 
     def handle(self, message):
