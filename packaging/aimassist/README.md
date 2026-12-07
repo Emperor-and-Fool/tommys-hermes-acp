@@ -124,11 +124,14 @@ the job delivers.
 
 | Job | Script | Default schedule | Does |
 |---|---|---|---|
-| week session | `aimassist/week_session.py` | `5 0 * * 1` (Mondays 00:05), catch-up on, 720 min | ensure this ISO year's project, then create `Week <nr> actions` in its folder |
-| new year | `aimassist/new_year.py` | `10 0 1 1 *` (1 January 00:10), catch-up on, 720 min | ensure the year's folder and project (no session) |
+| week session | `aimassist/week_session.py` | `40 4 * * *` (daily 04:40), catch-up on, 720 min | ensure this ISO year's project, then create `<year> W<week> actions` in its folder |
+| new year | `aimassist/new_year.py` | `50 4 * * *` (daily 04:50), catch-up on, 720 min | ensure the year's folder and project (no session) |
 
-Both are idempotent through the toolbox (a project by name, a session by title), so a second run —
-or a catch-up after a week off — creates nothing and answers `created: false`.
+Both run **daily** and only create what is missing, so a laptop that was off catches up the next
+morning without cron's grace window deciding whether a week got skipped. Both are idempotent through
+the toolbox (a project by name, a session by title), so a second run creates nothing and answers
+`created: false`. The names default to `2026 Weeklies Planned` and `2026 W50 actions` — the year in
+the title is the ISO year, so a session in the last days of December belongs to the week it is in.
 
 **Nothing is filled in for an agent.** `templates.json` ships with placeholders, and a value still
 holding `<…>` is refused at run time rather than becoming a folder named `<agent>`:
@@ -136,10 +139,10 @@ holding `<…>` is refused at run time rather than becoming a folder named `<age
 ```json
 {"agent": "<agent>", "profile": "<profile>", "location": "<location>",
  "layout": "{location}/AimAssist/{agent}/{year}WEPLA",
- "project_name": "Weeklies Planned {year}", "week_title": "Week {week} actions",
+ "project_name": "{year} Weeklies Planned", "week_title": "{year} W{week} actions",
  "job_prefix": "AimAssist · ",
- "week_session": {"schedule": "5 0 * * 1", "catch_up": true, "grace_minutes": 720},
- "new_year":   {"schedule": "10 0 1 1 *", "catch_up": true, "grace_minutes": 720}}
+ "week_session": {"schedule": "40 4 * * *", "catch_up": true, "grace_minutes": 720},
+ "new_year":   {"schedule": "50 4 * * *", "catch_up": true, "grace_minutes": 720}}
 ```
 
 The installer writes the filled file next to the scripts it copies into
@@ -161,7 +164,7 @@ mcp_servers:
   aimassist:
     command: python3
     args:
-      - /home/skdj/_GitProjects/emperorandfools-repos/tommys-hermes-acp/packaging/aimassist/mcp_server.py
+      - /home/skdj/.hermes/profiles/iris/scripts/aimassist/mcp_server.py
       - --profile
       - iris
     enabled: true

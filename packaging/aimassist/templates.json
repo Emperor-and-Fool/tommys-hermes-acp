@@ -1,19 +1,19 @@
 {
-  "_notes": "Filled by the AimAssist installer, one file per agent, next to the scripts it drives. Any value still holding <...> is refused at run time. layout/project_name/week_title are Python format strings: {location}, {agent}, {year}, {week}.",
+  "_notes": "Filled by the AimAssist installer, one file per agent, next to the scripts it drives. Any value still holding <...> is refused at run time. layout/project_name/week_title are Python format strings: {location}, {agent}, {year}, {week}. Both steps run DAILY and only create what is missing, so a laptop that was off catches up without cron's grace window mattering.",
   "agent": "<agent>",
   "profile": "<profile>",
   "location": "<location>",
   "layout": "{location}/AimAssist/{agent}/{year}WEPLA",
-  "project_name": "Weeklies Planned {year}",
-  "week_title": "Week {week} actions",
+  "project_name": "{year} Weeklies Planned",
+  "week_title": "{year} W{week} actions",
   "job_prefix": "AimAssist · ",
   "week_session": {
-    "schedule": "5 0 * * 1",
+    "schedule": "40 4 * * *",
     "catch_up": true,
     "grace_minutes": 720
   },
   "new_year": {
-    "schedule": "10 0 1 1 *",
+    "schedule": "50 4 * * *",
     "catch_up": true,
     "grace_minutes": 720
   }
