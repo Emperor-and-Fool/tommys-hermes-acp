@@ -226,9 +226,17 @@ exactly what the outside register is there to catch.
 Hashes are taken over canonical JSON (sorted keys, no incidental whitespace), so reformatting the
 file still verifies and any content change does not.
 
-Note from the first end-to-end run: a cron-triggered agent turn on this host is offered **no** MCP
-servers — its tool search finds no `aimassist` source — so the CLI door is the one that fires in
-practice, and the prompt names both. Both doors call the same function.
+A reminder's schedule must be a **one-shot**: a duration (`45m`, `in 45m`) or an ISO timestamp. The
+catalogue refuses a cron expression for this type, and approval normalises a bare duration to Hermes'
+`in <d>` form. Hermes reads a bare duration as a RECURRING interval even with `repeat: 1`, and a
+completed interval job cannot be re-armed (`cron resume` calls it recurring, `cron run` calls it
+disabled) — a one-shot can (`cron resume <job-id> --run-now`), which is what a re-fire or a tamper
+retest needs.
+
+A cron-triggered agent turn is offered the profile's MCP tools like any other turn — *as the running
+gateway knows them*. When the gateway's registered manifest predates a tool, the cron turn does not
+have it either; the prompt therefore names the CLI door as well, and both doors call the same
+function.
 
 ## Output and exit codes
 

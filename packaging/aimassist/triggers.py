@@ -24,6 +24,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import time
 import uuid
 
@@ -40,6 +41,9 @@ TRIGGER_TYPES = {
             'the approved message, and says it in its own words. Use it to make sure something is '
             'told to the user at a moment the agent itself will not be running.'
         ),
+        # What the schedule must be: 'once' means a duration or a timestamp, never a cron
+        # expression — a reminder that repeats is a different type, not this one.
+        'schedule_kind': 'once',
         'fields': {
             'task': {
                 'type': 'string',
@@ -58,8 +62,9 @@ TRIGGER_TYPES = {
                 'required': True,
                 'max_length': 120,
                 'description': (
-                    "When it fires, in Hermes' own cron grammar: a duration like '45m' or 'every 2h', "
-                    "or a cron expression like '0 9 * * 1'."
+                    'When it fires — a reminder fires ONCE: a duration measured from approval '
+                    "('45m', 'in 45m', '2h') or an ISO timestamp ('2026-12-08T09:00'). Cron "
+                    'expressions are for recurring work, not a reminder.'
                 ),
             },
             'deliver': {
@@ -75,8 +80,10 @@ TRIGGER_TYPES = {
     },
 }
 
-# A reminder is a one-off; later types may be recurring, and only this map would change.
-REPEAT_TIMES = {'reminder': 1}
+# One-shot schedule forms Hermes accepts ('in 30m' is the explicit one-shot-by-duration form; a bare
+# duration is a recurring interval, so it is normalised to 'in <duration>' at approval).
+DURATION_RE = re.compile(r'^(?:in\s+)?(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)$', re.IGNORECASE)
+ISO_RE = re.compile(r'^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?)?')
 
 ID_SAFE = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-'
 
@@ -257,7 +264,30 @@ def validate_request(trigger_type, fields):
         if '\n\n' in value:
             value = '\n'.join(line.rstrip() for line in value.splitlines())
         stored[name] = value
+    if TRIGGER_TYPES[trigger_type].get('schedule_kind') == 'once' and stored.get('schedule'):
+        stored['schedule'] = _once_schedule(stored['schedule'])
     return stored
+
+
+def _once_schedule(schedule):
+    """A one-shot schedule for Hermes: a duration normalised to 'in <d>', or a timestamp as given.
+
+    Hermes reads a bare '45m' as a RECURRING interval and 'in 45m' as one shot; a completed interval
+    job cannot be re-armed (`cron resume` calls it recurring, `cron run` calls it disabled), so a
+    reminder must never be created as one. Durations are measured from APPROVAL, not from the
+    request: the approving user is the one who says "yes, in 45 minutes".
+    """
+    text = str(schedule).strip()
+    if ISO_RE.match(text):
+        return text
+    match = DURATION_RE.match(text)
+    if not match:
+        raise toolbox.ToolboxError(
+            'a reminder fires once: give a duration like \'45m\' or a timestamp like '
+            '\'2026-12-08T09:00\' — {!r} is a recurring schedule, which is not this type'
+            .format(text))
+    body = re.sub(r'^in\s+', '', text, flags=re.IGNORECASE).strip()
+    return 'in ' + body
 
 
 def request_trigger(profile, trigger_type, fields, source='mcp'):
@@ -351,8 +381,7 @@ def approve(request_id, deliver=None, approve_command=None):
     provisional = 'AimAssist · trigger approving {}'.format(request_id[:8])
 
     job = toolbox.create_cron_job(
-        profile, provisional, schedule, prompt='awaiting approval', paused=True,
-        repeat=REPEAT_TIMES.get(trigger_type), deliver=deliver)
+        profile, provisional, schedule, prompt='awaiting approval', paused=True, deliver=deliver)
     job_id = str(job.get('id') or '').strip()
     if not job_id:
         raise toolbox.ToolboxError('hermes made a job for {} but reported no id'.format(request_id))
@@ -416,7 +445,6 @@ def approve(request_id, deliver=None, approve_command=None):
         'name': name,
         'schedule': schedule,
         'deliver': deliver,
-        'repeat': REPEAT_TIMES.get(trigger_type),
         'message_file': file_path,
         'sha256': digest,
         'resumed': True,
