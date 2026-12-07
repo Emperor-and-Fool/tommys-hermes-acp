@@ -53,6 +53,11 @@ def _request_trigger_schema():
             'description': ('What should be true when it has worked — required for every type, and '
                             'the reason the run exists.'),
         },
+        'instruction': {
+            'type': 'string',
+            'description': ('Free text the run is told, e.g. "look ahead in the agenda in case I need '
+                            'to prepare something". Optional; keep goal a testable success condition.'),
+        },
         'deliver': {
             'type': 'string',
             'description': ("Where the run's answer goes (bot-chat:<profile>, local, …). Omit it if "

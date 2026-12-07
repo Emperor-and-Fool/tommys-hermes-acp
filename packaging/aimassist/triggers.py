@@ -385,6 +385,17 @@ def catalogue():
     """The whole catalogue as the agent sees it, with the intake rules that go with it."""
     return {
         'types': TYPES,
+        'common': {
+            'goal': {'required': True,
+                     'description': 'What should be true when it has worked — a success condition, '
+                                    'not an instruction.'},
+            'instruction': {'required': False, 'max_length': 600,
+                            'description': ('Free text the run is told, e.g. "look ahead in the agenda '
+                                            'in case I need to prepare something". Optional; keep the '
+                                            'goal a testable statement.')},
+            'deliver': {'required': False,
+                        'description': 'Where the answer goes (bot-chat:<profile>, local, …).'},
+        },
         'reports': REPORTS,
         'deliveries': DELIVERIES,
         'whens': WHENS,
@@ -476,12 +487,25 @@ def validate_request(trigger_type, fields):
     if len(stored['goal']) > 300:
         raise toolbox.ToolboxError("'goal' is {} characters; 300 is the limit".format(len(stored['goal'])))
 
+    # Free text the run should be told, not a success condition: the goal stays testable, this
+    # carries "and look ahead in the agenda in case I have to prepare something".
+    instruction = fields.get('instruction')
+    if instruction is not None:
+        if not isinstance(instruction, str):
+            raise toolbox.ToolboxError("'instruction' must be text")
+        instruction = ' '.join(instruction.split())
+        if instruction:
+            if len(instruction) > 600:
+                raise toolbox.ToolboxError("'instruction' is {} characters; 600 is the limit"
+                                           .format(len(instruction)))
+            stored['instruction'] = instruction
+
     if trigger_type == 'reminder':
         stored.update(_validate_reminder(fields))
-        allowed = {'goal', 'task', 'schedule', 'at', 'deliver'}
+        allowed = {'goal', 'instruction', 'task', 'schedule', 'at', 'deliver'}
     else:
         stored.update(_validate_briefing(fields))
-        allowed = {'goal', 'reports', 'when', 'deliver'}
+        allowed = {'goal', 'instruction', 'reports', 'when', 'deliver'}
     unknown = sorted(set(fields) - allowed)
     if unknown:
         raise toolbox.ToolboxError('{} takes no field {}; its fields are: {}'
@@ -649,6 +673,7 @@ def approve(request_id, deliver=None):
             'agent': profile,
             'approved_at': _now_iso(),
             'goal': fields['goal'],
+            'instruction': fields.get('instruction'),
             'delivery': {'block': TYPES[trigger_type]['delivery'],
                          'how': DELIVERIES[TYPES[trigger_type]['delivery']]['how']},
             'window': window_note,
@@ -809,6 +834,7 @@ def read_trigger(profile, job_id):
         'agent': message.get('agent'),
         'approved_at': message.get('approved_at'),
         'goal': message.get('goal'),
+        'instruction': message.get('instruction'),
         'reports': message.get('reports'),
         'delivery': message.get('delivery'),
         'window': _window_state(entry),

@@ -206,7 +206,10 @@ them. A new behaviour is a new block or a new combination, never a new code path
 | `WHENS` (window) | `at`, `once_until_done`, `daily_until_done`, `daily_deadline` (start, deadline, retry_every, fallback); `on_watch` is declared **not available** |
 | `TYPES` (combinations) | `reminder` = at + one_way + task; `briefing` = report[] + briefing + a dated window |
 
-Every type requires a `goal`. `catalogue()` — the `trigger_types` tool, or `cli.py trigger-types` —
+Every type requires a `goal` — a success condition, not an instruction. Anything the run should be
+*told* ("look ahead in the agenda in case I need to prepare something") goes in the optional
+`instruction` field, so the goal stays testable. `catalogue()` — the `trigger_types` tool, or
+`cli.py trigger-types` —
 returns the blocks, the types, and the **INTAKE** rules: interview one question at a time, derive the
 questions from the blocks the type uses, skip what is already clear, say when a block is not
 available, repeat the whole request back, and only then call `request_trigger`.
