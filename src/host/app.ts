@@ -25,7 +25,7 @@ import { SupportedLocale } from '../shared/i18n';
 import type { ExtensionIdentity } from '../shared/extensionId';
 import type { PrimaryProfileSource } from './activate';
 import { PeerExchange } from './chat/peerExchange';
-import type { ChatMessage, HistoryRef } from '../shared/chat';
+import type { HistoryRef } from '../shared/chat';
 import { SendTurn } from './chat/sendTurn';
 import { buildWebviewHtml, configMessage, pluginInfoMessage, webviewResources } from './webview/html';
 import { isExternalLinkAllowed } from './webview/externalLinks';
@@ -60,11 +60,10 @@ import { resolveHermesRoot } from './environment/hermesPaths';
 import { PATCH_FOLDER } from './environment/hermesPatches';
 import { patchLockPathFor } from './store/paths';
 import { PromptRunner } from './chat/promptRunner';
-import { HistoryStages, historySliceBody } from './chat/historyAttach';
-import { exportSessionMessages, matchMessageIds, toChatMessages } from './chat/historyLookup';
+import { HistoryStages } from './chat/historyAttach';
+import { HistoryStaging } from './chat/historyStaging';
 import { Approvals } from './permissions/approvals';
 import { PermissionsStore } from './permissions/store';
-import type { HistoryPick } from './webview/historyViewer';
 import { classifyLogLevel, LogLevel } from './logLevel';
 
 export class App implements vscode.WebviewViewProvider {
@@ -273,9 +272,9 @@ export class App implements vscode.WebviewViewProvider {
         tabs: () => this._session.tabs,
         profile: () => this._profiles.resolveTarget().cliProfile,
         otherPane: () => this._peers.otherPane(),
-        loadRemote: (hermesSessionId, profile) => this._loadHistoryRemote(hermesSessionId, profile),
-        onPicked: (pick) => { this._stageHistory(pick); },
-        onForwarded: (pick, to) => { this._forwardHistoryPick(pick, to); },
+        loadRemote: (hermesSessionId, profile) => this._history.loadRemote(hermesSessionId, profile),
+        onPicked: (pick) => { this._history.pick(pick); },
+        onForwarded: (pick, to) => { this._history.forwardPick(pick, to); },
         focusComposer: () => this._postMessage({ type: 'focusComposer' }),
         log: (line) => this._log(line),
     });
@@ -285,6 +284,9 @@ export class App implements vscode.WebviewViewProvider {
      * tab must never ride along with another tab's send.
      */
     private readonly _historyStages: HistoryStages = new HistoryStages();
+
+    /** Another conversation's transcript, ticked: the chip, the lookup and the slice that travels. */
+    private readonly _history: HistoryStaging;
 
     /** Permissions: the profile's approval mode and the red action, with its own store. */
     private readonly _approvals: Approvals;
@@ -568,7 +570,7 @@ export class App implements vscode.WebviewViewProvider {
             saveCurrent: () => this._session.saveCurrent(),
             ensureRegistered: () => this._session.ensureRegistered(),
             postSessionList: () => this._session.postList(),
-            postHistoryState: (tabId) => this._postHistoryState(tabId),
+            postHistoryState: (tabId) => this._history.postState(tabId),
             dropHistoryStage: (tabId) => this._historyStages.drop(tabId),
             activate: (id, options) => this._session.activate(id, options),
             reinjectOpenPeers: () => this._peers.reinjectOpen(),
@@ -648,6 +650,14 @@ export class App implements vscode.WebviewViewProvider {
             historyStages: this._historyStages,
             attachments: this._attachments,
         });
+        this._history = new HistoryStaging({
+            post: (msg) => this._postMessage(msg),
+            log: (line) => this._log(line),
+            stages: this._historyStages,
+            activeTabId: () => this._session.activeId,
+            resolveExecutable: () => this._detection.resolveExecutable(),
+            forward: (ref, body, to) => this.forwardMessage(undefined, undefined, ref, body, to),
+        });
 
         // Last, and only here: the item draws once as it starts, and its first draw asks this
         // window for the connection, the profile and the presence table — all three exist now.
@@ -719,113 +729,8 @@ export class App implements vscode.WebviewViewProvider {
         this._historyViewer.open(hermesSessionId, title);
     }
 
-    /**
-     * A session with no tab here: read it from Hermes, never cache it.
-     *
-     * Both failures throw: no executable here, or an export that could not be read. The viewer
-     * catches either and says "could not read it"; an empty list travels as empty, because Hermes
-     * really can return a session with nothing in it.
-     */
-    private async _loadHistoryRemote(hermesSessionId: string, profile: string): Promise<ChatMessage[]> {
-        const executable = await this._detection.resolveExecutable();
-        if (!executable) {
-            this._log('History viewer: no Hermes executable found; cannot fetch the transcript');
-            throw new Error('no Hermes executable found');
-        }
-        const exported = await exportSessionMessages(executable, profile, hermesSessionId);
-        const messages = toChatMessages(exported);
-        this._log(
-            `History viewer: export for ${hermesSessionId} returned ${exported.length} row(s), ` +
-                `${messages.length} usable`
-        );
-        return messages;
-    }
-
-    /** The viewer came back with ticks: the chip first, the real ids when the lookup answers. */
-    private _stageHistory(pick: HistoryPick): void {
-        const tabId = this._session.activeId;
-        const staged = this._historyStages.stage(tabId, pick.ref, pick.messages);
-        this._postMessage({ type: 'historyStaged', ref: staged.ref, pending: true });
-        this._historyStages.begin(tabId, this._lookupHistoryIds(tabId, pick));
-    }
-
-    /**
-     * A slice ticked in the viewer, sent to the sibling pane instead of into this composer.
-     *
-     * It lands there as a draft card — envelope plus body — and nothing reaches either agent until
-     * that pane's user delivers it. The ref travels as data, so the card draws its envelope rather
-     * than reading a description of itself.
-     */
-    private _forwardHistoryPick(pick: HistoryPick, to?: string): void {
-        this.forwardMessage(undefined, undefined, pick.ref, historySliceBody(pick.ref, pick.messages), to);
-    }
-
-    /**
-     * The real Hermes ids for the picked lines, read from the export at Attach time.
-     * A failed or slow export is not an error: the block falls back to the anchor.
-     */
-    private async _lookupHistoryIds(tabId: string, pick: HistoryPick): Promise<void> {
-        let match: { ids: Array<number | null>; from?: number; to?: number } | null = null;
-        try {
-            const executable = await this._detection.resolveExecutable();
-            if (executable) {
-                const exported = await exportSessionMessages(executable, pick.ref.profile, pick.ref.sessionId);
-                if (exported.length) {
-                    match = matchMessageIds(pick.messages, exported);
-                } else {
-                    this._log('History lookup: the export returned no messages; attaching by anchor');
-                }
-            } else {
-                this._log('History lookup: no Hermes executable found; attaching by anchor');
-            }
-        } catch (err) {
-            const message = err instanceof Error ? err.message : String(err);
-            this._log(`History lookup failed: ${message}`);
-        }
-        this._finishHistoryStaging(tabId, pick, match);
-    }
-
-    /** Stage what the lookup gave (the anchor when it gave nothing) and restate the chip. */
-    private _finishHistoryStaging(
-        tabId: string,
-        pick: HistoryPick,
-        match: { ids: Array<number | null>; from?: number; to?: number } | null
-    ): void {
-        const current = this._historyStages.current(tabId);
-        // A different pick staged in this tab while the lookup ran: only the live one is restated.
-        if (!current || current.ref.sessionId !== pick.ref.sessionId || current.ref.title !== pick.ref.title) {
-            return;
-        }
-        const ref = match ? { ...pick.ref, from: match.from, to: match.to } : pick.ref;
-        const staged = this._historyStages.stage(tabId, ref, pick.messages, match ? match.ids : undefined);
-        const matched = (staged.ref.messageIds || []).some(id => id !== null);
-        // The entry is this tab's; the pane is only told when this tab is the one on screen.
-        if (this._session.activeId === tabId) {
-            this._postMessage({ type: 'historyStaged', ref: staged.ref, pending: false });
-        }
-        this._log(`History staged in ${tabId}: ${staged.messages.length} message(s), ${matched ? 'ids found' : 'anchor only'}`);
-    }
-
-    /** The executable the connection would start: the configured path first, then the search. */
     /** The chip's X: drop the active tab's pick and say so. */
-    public clearHistoryStaged(): void {
-        this._historyStages.clear(this._session.activeId);
-        this._postMessage({ type: 'historyCleared' });
-    }
-
-    /** The pane is showing another tab now: restate that tab's own pick, or that it has none. */
-    private _postHistoryState(tabId: string): void {
-        const staged = this._historyStages.current(tabId);
-        if (!staged) {
-            this._postMessage({ type: 'historyCleared' });
-            return;
-        }
-        this._postMessage({
-            type: 'historyStaged',
-            ref: staged.ref,
-            pending: this._historyStages.isPending(tabId),
-        });
-    }
+    public clearHistoryStaged(): void { this._history.clear(); }
 
     public resolveWebviewView(
         webviewView: vscode.WebviewView,
