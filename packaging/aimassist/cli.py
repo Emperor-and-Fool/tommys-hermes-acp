@@ -133,6 +133,7 @@ def main(argv):
             catalogue = triggers.catalogue()
             result = catalogue if args.type is None else {
                 'type': catalogue['types'].get(args.type, 'unknown type'),
+                'common': catalogue['common'],
                 'intake': catalogue['intake'],
                 'blocks': {name: catalogue[name] for name in ('reports', 'deliveries', 'whens')}}
         elif args.function == 'reschedule':
