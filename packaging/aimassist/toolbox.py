@@ -107,6 +107,13 @@ def _norm(path):
     return os.path.normpath(os.path.abspath(os.path.expanduser(str(path).strip())))
 
 
+def _text(value, what):
+    """A caller's string argument, refused when it is missing — `None` must not become a path."""
+    if not isinstance(value, str) or not value.strip():
+        raise ToolboxError('{} must be a non-empty string'.format(what))
+    return value.strip()
+
+
 def _under(path, folder):
     """Whether `path` is `folder` or inside it — the rule a session's cwd is filed by."""
     return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
@@ -150,10 +157,8 @@ def create_project(profile, name, folder):
     as it stands: a second `hermes project create` under the same name is allowed and would leave
     two projects with one name.
     """
-    name = ' '.join(str(name or '').split())
-    if not name:
-        raise ToolboxError('a project needs a name')
-    folder = _norm(folder)
+    name = ' '.join(_text(name, 'the project name').split())
+    folder = _norm(_text(folder, 'the project folder'))
     if not folder or folder == os.sep:
         raise ToolboxError('a project needs a real folder, not {!r}'.format(folder))
 
@@ -275,6 +280,40 @@ def _sessions_by_title(profile, title):
     return [dict(row) for row in rows if ' '.join(str(row['title']).split()) == wanted]
 
 
+def _project_owning(profile, path):
+    """The project whose folder owns `path`, or None — the same rule the sidebar files by."""
+    db = os.path.join(profile_home(profile), 'projects.db')
+    if not os.path.isfile(db):
+        return None
+    wanted = _norm(path)
+    with contextlib.closing(_read_only(db)) as conn:
+        for row in conn.execute('SELECT id, slug, name FROM projects'):
+            folders = [_norm(folder) for folder in _project_folders(conn, row['id']) if folder]
+            if any(_under(wanted, folder) for folder in folders):
+                return {'id': row['id'], 'slug': row['slug'], 'name': row['name']}
+    return None
+
+
+def _with_project(session, profile):
+    """Name the project that will file this session, and warn when none will.
+
+    The session is already made — the caller asked for it — so the warning does not undo anything;
+    it says where the session will land, so the agent can still create the missing project and make
+    the next one right.
+    """
+    owner = _project_owning(profile, session.get('cwd') or '')
+    session['project'] = owner['name'] if owner else None
+    # The id too: names are not unique in Hermes (two projects may share one), so a name alone is
+    # not something a caller can key on.
+    session['project_id'] = owner['id'] if owner else None
+    if owner is None:
+        session['warning'] = (
+            'cwd is inside no project folder: this session will show under "Home" (or an automatic '
+            'repository project) instead of a project of its own. Create the project for that folder '
+            'with create_project if the session should belong to one.')
+    return session
+
+
 def create_session(profile, title, cwd):
     """A named session whose working folder is `cwd`, so Hermes files it under the project there.
 
@@ -283,10 +322,8 @@ def create_session(profile, title, cwd):
     title as the user's own so auto-titling leaves it alone. No message is sent. A session that
     already carries the title is returned untouched.
     """
-    title = ' '.join(str(title or '').split())
-    if not title:
-        raise ToolboxError('a session needs a title')
-    cwd = _norm(cwd)
+    title = ' '.join(_text(title, 'the session title').split())
+    cwd = _norm(_text(cwd, 'the session folder'))
     if not cwd or cwd == os.sep:
         raise ToolboxError('a session needs a real folder, not {!r}'.format(cwd))
 
@@ -294,7 +331,7 @@ def create_session(profile, title, cwd):
     if existing:
         found = existing[0]
         found['created'] = False
-        return found
+        return _with_project(found, profile)
 
     try:
         os.makedirs(cwd, exist_ok=True)
@@ -306,7 +343,7 @@ def create_session(profile, title, cwd):
         raise ToolboxError('could not create session {!r}: {}'.format(title, failure))
 
     hermes(['sessions', 'rename', session_id, title], profile)
-    return {'id': session_id, 'title': title, 'cwd': cwd, 'created': True}
+    return _with_project({'id': session_id, 'title': title, 'cwd': cwd, 'created': True}, profile)
 
 
 def find_sessions(profile, title=None, project=None):
@@ -316,8 +353,8 @@ def find_sessions(profile, title=None, project=None):
     nothing. `project` takes a project name, slug or id, and matches a session whose cwd is inside
     any of that project's folders.
     """
-    title = ' '.join(str(title).split()) if title is not None else None
-    project = str(project).strip() if project is not None else None
+    title = ' '.join(_text(title, 'the title').split()) if title is not None else None
+    project = _text(project, 'the project') if project is not None else None
     if not title and not project:
         raise ToolboxError('give a title, a project, or both')
 

@@ -1,16 +1,17 @@
 # AimAssist toolbox
 
 Three scripted steps a PA (Iris, Kitt, …) may take — nothing improvised, nothing sent to a model.
-`toolbox.py` is the library; `cli.py` is the command-line door used by `hermes cron --no-agent` jobs
-and by anyone testing by hand. The agent-facing MCP door (later stage) runs the same toolbox.
+`toolbox.py` is the library; two thin doors sit on it: `cli.py` for `hermes cron --no-agent` jobs and
+by-hand testing, and `mcp_server.py`, the stdio MCP server the agent itself calls from a chat.
 
 Everything Hermes-side goes through the `hermes` launcher, so the profile's own home, databases and
 interpreter are what execute. Standard library only; any `python3` will do. Linux only.
 
 ```
 packaging/aimassist/
-  toolbox.py   create_project, create_session, find_sessions
-  cli.py       one function per call, one JSON object out
+  toolbox.py     create_project, create_session, find_sessions
+  cli.py         one function per call, one JSON object out
+  mcp_server.py  the same three as MCP tools, bound to one profile
 ```
 
 ## Commands
@@ -36,16 +37,30 @@ name, so the check is this library's.
 
 Both the extension and Hermes Desktop re-read `projects.db`, so no further notice is needed.
 
+**A repeated create with different arguments changes nothing.** The name is the key: a call that
+names an existing project returns that project with its stored primary folder and folders exactly as
+they are, whatever `--folder` says this time (`"created": false`). To move a project, use
+`hermes project set-primary` / `add-folder`; to start over, pick another name.
+
 ### create-session
 
 Creates an empty titled session whose row carries `--cwd` as its working folder, so the project that
 owns that folder files the session under itself. **No turn is sent.**
 
 ```json
-{"id": "local-…", "title": "Week 49 actions", "cwd": "/…/2026WEPLA", "created": true}
+{"id": "local-…", "title": "Week 49 actions", "cwd": "/…/2026WEPLA", "created": true,
+ "project": "Weeklies Planned 2026", "project_id": "p_1a2b3c4d"}
 ```
 
-A session already carrying that exact title is returned untouched (`"created": false`).
+`project` names the project that will file the session, `project_id` keys it — Hermes allows two
+projects with one name, so the name alone is not something to key on. When `cwd` is inside **no** project folder
+the session is still created, `project` is `null`, and the result carries a `warning` saying it will
+show under "Home" (or an automatic repository project) — the moment to call create-project, if the
+session should belong to one.
+
+**A repeated create with different arguments changes nothing.** The title is the key: a call that
+names an existing session returns that session with its stored `cwd` untouched, whatever `--cwd`
+says this time (`"created": false`). The folder of a made session is not corrected here.
 
 Why ACP and not `hermes chat -c "<title>" --create-if-missing`: that CLI route sends
 `row_cwd: ""`, so the row's `cwd` stays empty and the session lands in "Home" instead of the project.
@@ -67,6 +82,39 @@ Read-only. One filter is required — the whole session list of a used profile i
 ```
 
 Newest first. `"result": []` is a real answer: nothing matched.
+
+## The MCP door (the agent's side)
+
+`mcp_server.py` is a stdio MCP server over the same toolbox: no rules of its own, no MCP package —
+the handshake is JSON-RPC on stdin/stdout, standard library only. It is bound to **one** profile by
+its own command line, so the tools take no profile argument: a PA cannot reach another agent's
+projects or sessions through it.
+
+Registered by hand in that profile's `config.yaml`, under `mcp_servers` (Hermes picks the entry up
+when the config changes; a running chat may need a fresh session or `/reload-mcp`):
+
+```yaml
+mcp_servers:
+  aimassist:
+    command: python3
+    args:
+      - /home/skdj/_GitProjects/emperorandfools-repos/tommys-hermes-acp/packaging/aimassist/mcp_server.py
+      - --profile
+      - iris
+    enabled: true
+```
+
+Tools (identical names to the library, arguments without `profile`):
+
+| Tool | Arguments | Answers |
+|---|---|---|
+| `create_project` | `name`, `folder` | the project; `created` false when the name already exists (primary folder left as stored) |
+| `create_session` | `title`, `cwd` | the session; `project` or a `warning` when the folder belongs to no project; `created` false when the title exists (cwd left as stored) |
+| `find_sessions` | `title` and/or `project` (at least one) | the matching sessions, newest first |
+
+A tool failure comes back as an MCP tool result with `isError: true` and one readable sentence — not
+as a protocol error, so the agent can read it and try again. Run it by hand to check a registration:
+`printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | python3 mcp_server.py --profile iris`.
 
 ## Output and exit codes
 
