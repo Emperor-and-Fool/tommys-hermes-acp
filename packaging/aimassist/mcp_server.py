@@ -85,6 +85,46 @@ TOOLS = [
         },
     },
     {
+        'name': 'create_cron_job',
+        'description': (
+            'Create one Hermes cron job on this profile, made once by its exact name and returned '
+            'unchanged (created: false) when a job with that name already exists. Name your own '
+            'jobs with the "AimAssist · " prefix so the extension can list them. A script-only '
+            '(--no-agent) job runs your script on the schedule with no model at all: the script IS '
+            'the job, and its stdout is what gets delivered. The script must already be under this '
+            'profile\'s scripts/ folder (e.g. "aimassist/week_session.py"), and a workdir must '
+            'exist. Use catch_up to have a missed occurrence run once after the machine comes back.'
+        ),
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'name': {'type': 'string', 'description': 'Exact job name, e.g. "AimAssist · week session".'},
+                'schedule': {'type': 'string',
+                             'description': "Cron expression, e.g. '5 0 * * 1' (Mondays 00:05)."},
+                'script': {'type': 'string',
+                           'description': 'Script under this profile\'s scripts/ folder, relative to it.'},
+                'no_agent': {'type': 'boolean',
+                             'description': 'True = the script is the whole job, no model. Then omit prompt.'},
+                'prompt': {'type': 'string',
+                           'description': 'For an agent job: the instruction the agent gets each run.'},
+                'workdir': {'type': 'string',
+                            'description': 'Absolute folder the job runs from; it must already exist.'},
+                'catch_up': {'type': 'boolean',
+                             'description': 'Run an occurrence missed while the machine was off, once, on return.'},
+                'grace_minutes': {'type': 'integer',
+                                  'description': 'How late that catch-up may still count, in minutes.'},
+                'paused': {'type': 'boolean', 'description': 'Create it paused.'},
+                'deliver': {'type': 'string',
+                            'description': ("Where the output goes: 'origin' (the chat that created the job), 'local', "
+                                            "a platform id, bot-chat[:profile] or room:<id>[@profile]. Omit it only if the "
+                                            "output does not matter — an MCP call has no chat origin, so the run's output "
+                                            "is dropped and the result carries a warning.")},
+            },
+            'required': ['name', 'schedule'],
+            'additionalProperties': False,
+        },
+    },
+    {
         'name': 'find_sessions',
         'description': (
             'Find sessions by exact title and/or by the project that owns their folder. Give at '
@@ -137,6 +177,13 @@ class Server:
         if name == 'find_sessions':
             return toolbox.find_sessions(self.profile, title=arguments.get('title'),
                                          project=arguments.get('project'))
+        if name == 'create_cron_job':
+            return toolbox.create_cron_job(
+                self.profile, arguments.get('name'), arguments.get('schedule'),
+                script=arguments.get('script'), no_agent=bool(arguments.get('no_agent')),
+                prompt=arguments.get('prompt'), workdir=arguments.get('workdir'),
+                catch_up=arguments.get('catch_up'), grace_minutes=arguments.get('grace_minutes'),
+                paused=bool(arguments.get('paused')), deliver=arguments.get('deliver'))
         raise toolbox.ToolboxError('unknown tool {!r}'.format(name))
 
     def handle(self, message):

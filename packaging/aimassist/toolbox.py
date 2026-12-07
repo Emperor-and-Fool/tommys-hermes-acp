@@ -391,4 +391,130 @@ def find_sessions(profile, title=None, project=None):
     return found
 
 
-__all__ = ['ToolboxError', 'create_project', 'create_session', 'find_sessions', 'profile_home']
+def _cron_jobs_path(profile):
+    """The profile's cron register: the file `hermes cron` writes and the extension reads."""
+    return os.path.join(profile_home(profile), 'cron', 'jobs.json')
+
+
+def _cron_jobs(profile):
+    """Every job in that register; a missing file is an empty one, a broken file a refusal."""
+    path = _cron_jobs_path(profile)
+    try:
+        with open(path, 'r', encoding='utf-8') as handle:
+            value = json.load(handle)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as exc:
+        raise ToolboxError('cannot read the cron register {}: {}'.format(path, exc))
+    jobs = value.get('jobs') if isinstance(value, dict) else None
+    return jobs if isinstance(jobs, list) else []
+
+
+def _job_named(profile, name):
+    wanted = ' '.join(str(name).split())
+    for job in _cron_jobs(profile):
+        if ' '.join(str(job.get('name') or '').split()) == wanted:
+            return job
+    return None
+
+
+def _job_payload(job, created):
+    return {
+        'id': job.get('id'),
+        'name': job.get('name'),
+        'schedule': job.get('schedule_display') or job.get('schedule'),
+        'script': job.get('script'),
+        'no_agent': bool(job.get('no_agent')),
+        'prompt': job.get('prompt') or None,
+        'workdir': job.get('workdir'),
+        'catch_up': job.get('catch_up'),
+        'grace_minutes': job.get('grace_minutes'),
+        'deliver': job.get('deliver'),
+        'paused': str(job.get('state') or '') == 'paused' or job.get('enabled') is False,
+        'created': created,
+    }
+
+
+def _with_delivery_note(payload, requested):
+    """Say out loud that Hermes' default delivery target may not exist for this caller.
+
+    Without `--deliver`, `hermes cron create` records "origin" — the chat the creating process ran
+    in. A caller that is not in a chat (an MCP tool call, a script) has no such chat: the job runs
+    and its output is dropped, and `hermes cron run` reports it as a failure. The job is still made;
+    this only stops the silence.
+    """
+    if requested is None:
+        payload['warning'] = (
+            'deliver was not given: Hermes recorded "{}", the chat that created the job. A job '
+            'created outside a chat (an MCP tool call, a script) may deliver its output nowhere — '
+            'name a delivery target if the output matters.'.format(payload.get('deliver') or 'origin'))
+    return payload
+
+
+def create_cron_job(profile, name, schedule, script=None, no_agent=False, prompt=None,
+                    workdir=None, catch_up=None, grace_minutes=None, paused=False, deliver=None):
+    """A Hermes cron job on this profile, titled `name`, made once.
+
+    Names are the key: a job that already carries this exact name is returned untouched, so an
+    installer or an agent may call this every time it starts. Hermes writes the register itself
+    (`hermes cron create`), and the extension reads the same file, which is why the name carries a
+    recognisable prefix — `AimAssist · …` — that both can list by.
+
+    The job's script must already sit under `<profile>/scripts/` (`hermes cron create` refuses
+    anything else) and a `workdir` must exist when it is given. `catch_up` is the on/off answer to
+    "run an occurrence missed while the laptop was off"; `grace_minutes` is the window for that.
+    """
+    name = ' '.join(_text(name, 'the job name').split())
+    schedule = _text(schedule, 'the schedule')
+    script = _text(script, 'the script') if script is not None else None
+    prompt = _text(prompt, 'the prompt') if prompt is not None else None
+    if no_agent and not script:
+        raise ToolboxError('a --no-agent job IS its script: give one')
+    if no_agent and prompt:
+        raise ToolboxError('a --no-agent job runs no agent, so a prompt would never be read')
+    if workdir is not None:
+        workdir = _norm(_text(workdir, 'the work directory'))
+        if not os.path.isdir(workdir):
+            raise ToolboxError('hermes cron refuses a workdir that does not exist: {}'.format(workdir))
+    if grace_minutes is not None:
+        try:
+            grace_minutes = int(grace_minutes)
+        except (TypeError, ValueError):
+            raise ToolboxError('grace_minutes must be a whole number of minutes')
+        if grace_minutes < 0:
+            raise ToolboxError('grace_minutes cannot be negative')
+
+    existing = _job_named(profile, name)
+    if existing is not None:
+        return _with_delivery_note(_job_payload(existing, created=False), deliver)
+
+    argv = ['cron', 'create', schedule]
+    if prompt:
+        argv.append(prompt)
+    argv += ['--name', name]
+    if script:
+        argv += ['--script', script]
+    if no_agent:
+        argv.append('--no-agent')
+    if workdir:
+        argv += ['--workdir', workdir]
+    if catch_up is not None:
+        argv += ['--catch-up', 'on' if catch_up else 'off']
+    if grace_minutes is not None:
+        argv += ['--grace-minutes', str(grace_minutes)]
+    if paused:
+        argv.append('--paused')
+    if deliver:
+        argv += ['--deliver', _text(deliver, 'the delivery target')]
+
+    output = hermes(argv, profile)
+    job = _job_named(profile, name)
+    if job is None:
+        # `hermes cron create` prints its refusal and still exits 0, so absence is the real verdict.
+        tail = ' / '.join(line.strip() for line in output.strip().splitlines()[-2:] if line.strip())
+        raise ToolboxError('hermes cron create made no job {!r}: {}'.format(name, tail or 'no output'))
+    return _with_delivery_note(_job_payload(job, created=True), deliver)
+
+
+__all__ = ['ToolboxError', 'create_project', 'create_session', 'find_sessions', 'create_cron_job',
+           'profile_home']

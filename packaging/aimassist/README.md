@@ -9,9 +9,13 @@ interpreter are what execute. Standard library only; any `python3` will do. Linu
 
 ```
 packaging/aimassist/
-  toolbox.py     create_project, create_session, find_sessions
-  cli.py         one function per call, one JSON object out
-  mcp_server.py  the same three as MCP tools, bound to one profile
+  toolbox.py       create_project, create_session, find_sessions, create_cron_job
+  cli.py           one function per call, one JSON object out
+  mcp_server.py    the same four as MCP tools, bound to one profile
+  templates.json   the installer-filled defaults (agent, location, names, times)
+  templates.py     the two scripted steps below; reads templates.json beside it
+  week_session.py  cron entry: this week's session
+  new_year.py      cron entry: next year's project
 ```
 
 ## Commands
@@ -20,6 +24,9 @@ packaging/aimassist/
 python3 cli.py create-project --profile <p> --name "<project>" --folder <dir>
 python3 cli.py create-session --profile <p> --title "<title>" --cwd <dir>
 python3 cli.py find-sessions  --profile <p> [--title "<title>"] [--project "<name|slug|id>"]
+python3 cli.py create-cron-job --profile <p> --name "AimAssist · <job>" --schedule "<cron>" \
+        [--script <file under the profile's scripts/>] [--no-agent] [--prompt "<text>"] \
+        [--workdir <existing folder>] [--catch-up on|off] [--grace-minutes N] [--paused] [--deliver <target>]
 ```
 
 ### create-project
@@ -83,6 +90,62 @@ Read-only. One filter is required — the whole session list of a used profile i
 
 Newest first. `"result": []` is a real answer: nothing matched.
 
+### create-cron-job
+
+Writes one job into the profile's `cron/jobs.json` (`hermes cron create`), made once by its exact
+name: a job that already carries the name comes back untouched with `"created": false`, so the
+installer or the agent may call it on every start. Names carry the `AimAssist · ` prefix so the
+extension can list all of a PA's jobs later.
+
+```json
+{"id": "42f25343fdb4", "name": "AimAssist · week session", "schedule": "5 0 * * 1",
+ "script": "aimassist/week_session.py", "no_agent": true, "prompt": null,
+ "workdir": "/…/2026WEPLA", "catch_up": true, "grace_minutes": 720,
+ "deliver": "origin", "paused": false, "created": true}
+```
+
+**Delivery is a decision, not a default.** Without `deliver`, Hermes records `origin` — the chat
+that created the job. An MCP tool call or a script has no such chat, so the job runs and its output
+goes nowhere; `hermes cron run` then reports the run as failed although the work was done. The
+result echoes the recorded target and adds a `warning` when you left the target out — name one when
+the output matters.
+
+Two rules come from Hermes, not from here: the `script` must already sit under
+`<profile>/scripts/` (it is stored as that relative path), and a `workdir` must exist when it is
+given. A `--no-agent` job *is* its script — it runs no model and delivers the script's stdout — so a
+prompt is refused with it. `catch_up` asks Hermes to run an occurrence missed while the machine was
+off, once, on return; `grace_minutes` is how late that still counts.
+
+## The two templates
+
+`week_session.py` and `new_year.py` are the jobs a PA starts with, and they are the first thing the
+installer will create. Both are `--no-agent`: no model runs, and their one-line JSON answer is what
+the job delivers.
+
+| Job | Script | Default schedule | Does |
+|---|---|---|---|
+| week session | `aimassist/week_session.py` | `5 0 * * 1` (Mondays 00:05), catch-up on, 720 min | ensure this ISO year's project, then create `Week <nr> actions` in its folder |
+| new year | `aimassist/new_year.py` | `10 0 1 1 *` (1 January 00:10), catch-up on, 720 min | ensure the year's folder and project (no session) |
+
+Both are idempotent through the toolbox (a project by name, a session by title), so a second run —
+or a catch-up after a week off — creates nothing and answers `created: false`.
+
+**Nothing is filled in for an agent.** `templates.json` ships with placeholders, and a value still
+holding `<…>` is refused at run time rather than becoming a folder named `<agent>`:
+
+```json
+{"agent": "<agent>", "profile": "<profile>", "location": "<location>",
+ "layout": "{location}/AimAssist/{agent}/{year}WEPLA",
+ "project_name": "Weeklies Planned {year}", "week_title": "Week {week} actions",
+ "job_prefix": "AimAssist · ",
+ "week_session": {"schedule": "5 0 * * 1", "catch_up": true, "grace_minutes": 720},
+ "new_year":   {"schedule": "10 0 1 1 *", "catch_up": true, "grace_minutes": 720}}
+```
+
+The installer writes the filled file next to the scripts it copies into
+`<profile>/scripts/aimassist/`, then creates the two jobs with `create_cron_job`. Running a step by
+hand: `python3 templates.py week-session` (or `new-year`) `[--config <filled file>]`.
+
 ## The MCP door (the agent's side)
 
 `mcp_server.py` is a stdio MCP server over the same toolbox: no rules of its own, no MCP package —
@@ -111,6 +174,7 @@ Tools (identical names to the library, arguments without `profile`):
 | `create_project` | `name`, `folder` | the project; `created` false when the name already exists (primary folder left as stored) |
 | `create_session` | `title`, `cwd` | the session; `project` or a `warning` when the folder belongs to no project; `created` false when the title exists (cwd left as stored) |
 | `find_sessions` | `title` and/or `project` (at least one) | the matching sessions, newest first |
+| `create_cron_job` | `name`, `schedule`, and optionally `script`, `no_agent`, `prompt`, `workdir`, `catch_up`, `grace_minutes`, `paused`, `deliver` | the job; `created` false when the name already exists |
 
 A tool failure comes back as an MCP tool result with `isError: true` and one readable sentence — not
 as a protocol error, so the agent can read it and try again. Run it by hand to check a registration:

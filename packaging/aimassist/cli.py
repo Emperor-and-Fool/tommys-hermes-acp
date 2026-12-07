@@ -8,6 +8,8 @@ envelope — every step lives in toolbox.py, so the agent-facing MCP door (later
   cli.py create-session --profile iris --title "Week 49 actions" --cwd <path>
   cli.py find-sessions  --profile iris --title "Week 49 actions"
   cli.py find-sessions  --profile iris --project "Weeklies Planned 2026"
+  cli.py create-cron-job --profile iris --name "AimAssist · week session" --schedule "5 0 * * 1" \
+         --script aimassist/week_session.py --no-agent --catch-up on --grace-minutes 720
 
 Answers, on stdout, always one object:
 
@@ -53,6 +55,19 @@ def build_parser():
     find.add_argument('--title', help='exact title to match')
     find.add_argument('--project', help='project name, slug or id; matches sessions whose cwd is inside it')
 
+    cron = commands.add_parser('create-cron-job', help='a Hermes cron job, made once by name')
+    cron.add_argument('--profile', required=True, help="the agent's profile, e.g. iris")
+    cron.add_argument('--name', required=True, help='exact job name; "AimAssist · …" marks it as ours')
+    cron.add_argument('--schedule', required=True, help="cron expression, e.g. '5 0 * * 1'")
+    cron.add_argument('--script', help='script under <profile>/scripts/, e.g. aimassist/week_session.py')
+    cron.add_argument('--no-agent', action='store_true', help='the script IS the job (no LLM)')
+    cron.add_argument('--prompt', help='prompt for an agent job (never with --no-agent)')
+    cron.add_argument('--workdir', help='absolute folder the job runs from; must exist')
+    cron.add_argument('--catch-up', choices=['on', 'off'], help='run an occurrence missed while the machine was off')
+    cron.add_argument('--grace-minutes', type=int, help='window for that catch-up, in minutes')
+    cron.add_argument('--paused', action='store_true', help='create it paused')
+    cron.add_argument('--deliver', help='delivery target; omit for Hermes\' default (origin)')
+
     return parser
 
 
@@ -63,6 +78,12 @@ def main(argv):
             result = toolbox.create_project(args.profile, args.name, args.folder)
         elif args.function == 'create-session':
             result = toolbox.create_session(args.profile, args.title, args.cwd)
+        elif args.function == 'create-cron-job':
+            result = toolbox.create_cron_job(
+                args.profile, args.name, args.schedule, script=args.script,
+                no_agent=args.no_agent, prompt=args.prompt, workdir=args.workdir,
+                catch_up=None if args.catch_up is None else args.catch_up == 'on',
+                grace_minutes=args.grace_minutes, paused=args.paused, deliver=args.deliver)
         else:
             result = toolbox.find_sessions(args.profile, title=args.title, project=args.project)
     except toolbox.ToolboxError as exc:
