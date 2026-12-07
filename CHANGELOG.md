@@ -9,8 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 The inbox the two panes already traded drafts through is open to parties outside the editor — they
 write into it, the agent sees the card it always saw, and its answer comes back through the same
-forward button. The rest is what the last release's gaps turned out to be: a store install deploy
-could not find, one folder named twice, and a test gate that ran yesterday's build.
+forward button. An agent's `SOUL.md`, the file that is its personality, is now reachable from a
+folder of the user's own, beside the notes mirror and editable in place. Behind both, the file that
+wires the window together stopped being where the features live. And the rest is what the last
+release's gaps turned out to be: a store install deploy could not find, one folder named twice, and a
+test gate that ran yesterday's build.
 
 ### New
 
@@ -33,6 +36,20 @@ could not find, one folder named twice, and a test gate that ran yesterday's bui
   already receipted. `packaging/tools/pane_mail.py` holds what the two tools must agree on: where
   the mail folder is, how an address is spelled, how a line is read and appended. All three are
   python3, standard library, Linux only, and ship in both VSIXes and in a deploy.
+- **An agent's `SOUL.md` is readable and editable from a folder of your own.** Hermes keeps a
+  profile's personality in `SOUL.md` — one for the root profile, one per named agent — and until now
+  that file could only be reached inside Hermes' own home folder. The first chat in a window asks once where a
+  folder should go (Obsidian is recommended), and `PAs - SOULs` is created there, beside the notes
+  mirror and never inside it, with one link per SOUL: `soulmduse-0root.md` for the root profile and
+  `soulmduse-1profile-<name>.md` for each agent. A link points at the real file, so editing it edits
+  that file; there is no copy to keep in step. The question has one button and no opt-out: closing it
+  records nothing and the next start asks again. Choosing a place creates the links and opens no
+  tabs; an agent added later gets its link on its first chat and it is opened for editing. A real
+  file where a link should stand is never touched, nothing is ever deleted, and an agent whose
+  `SOUL.md` does not exist yet is left unlinked and told, rather than given a dead link. Linux only.
+- **The notes mirror's first question says it can be put off.** It now ends with "(You can always add
+  this later through the ⋯ menu.)", in English and Simplified Chinese, so the one-button ask no
+  longer reads as the only chance.
 
 ### Fixed
 
@@ -66,6 +83,23 @@ could not find, one folder named twice, and a test gate that ran yesterday's bui
   the test script only runs the compiled output and git does not carry that: on a fresh clone the
   run failed outright, and on a working checkout it could pass against code the sources no longer
   had.
+- **The send path left the composition root.** What a send does — the turn's epoch checks, the
+  staged-history handoff, the image refs, and the queue that keeps a message from overtaking a tab
+  switch — is `src/host/chat/sendTurn.ts` now, behind a port; the queue went with it because a steer
+  and the router's enqueues are the same ordering problem. `sendText`, unreachable since Send
+  Selection became reveal-and-insert, is deleted. `src/host/app.ts` 1234 → 1082 lines.
+- **The last of the feature logic followed.** History staging is `src/host/chat/historyStaging.ts`;
+  the two reloads, the quiesce they share and the update check are `src/host/chat/reload.ts`; the
+  rule between the two panes' profiles is `src/host/environment/profileLink.ts`; what a settings or
+  display-language change does to an open window is `src/host/config/apply.ts`; and the location
+  picker the SOUL links and the notes mirror ask through is `src/host/notes/locations.ts`. `src/host/app.ts`
+  is 914 lines: the constructor, the webview plumbing, and one-line delegations — a composition
+  root and nothing else (C1).
+- **The parts that moved last have no tests yet.** `HistoryStaging`, `Reload`, `ProfileLink` and
+  `ConfigApply` are not constructed by anything in the test suite; the moves were checked by the
+  compiler and by a live pass over both reloads and a history pick. The SOUL links do have their own
+  (18 cases in `src/tests/suite/soulsLinks.test.ts`), and the picker they share with the notes is
+  covered by the notes mirror's.
 
 ## [2.6.3] - 2026-11-26
 
