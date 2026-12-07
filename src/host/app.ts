@@ -63,69 +63,30 @@ import { PromptRunner } from './chat/promptRunner';
 import { HistoryStages } from './chat/historyAttach';
 import { HistoryStaging } from './chat/historyStaging';
 import { Reload } from './chat/reload';
+import { ProfileLink } from './environment/profileLink';
 import { Approvals } from './permissions/approvals';
 import { PermissionsStore } from './permissions/store';
 import { classifyLogLevel, LogLevel } from './logLevel';
 
 export class App implements vscode.WebviewViewProvider {
 
-    /**
-     * The profile the *other* extension is on, when it has told us. Withheld from this pane's
-     * picker for the same reason it withholds ours: the two may not share one profile, and the
-     * rule should not depend on which side the user is looking at.
-     */
-    private _siblingProfile = '';
-
     /** Called by the secondant: the profile it just connected to, or moved to. */
-    registerSiblingProfile(profile: string): void {
-        const next = profile || '';
-        if (next === this._siblingProfile) {
-            return;
-        }
-        this._siblingProfile = next;
-        this._log(`Sibling profile is "${next}"; withholding it from the picker`);
-        // The open picker lists from the last post, so re-post or it keeps offering it.
-        this._profiles.postList();
-    }
+    public registerSiblingProfile(profile: string): void { this._profileLink.register(profile); }
 
-    get activeProfile(): string {
-        // The Hermes CLI profile, not the label the chip shows. Two agents can be named
-        // anything; what they must never share is the profile the agent actually runs on.
-        return this._profiles.resolveTarget().cliProfile;
-    }
+    get activeProfile(): string { return this._profileLink.active(); }
 
     /** The ⋯ menu's agent group: the notes folder, the mirror, the memory limit. */
     get notes() { return { ...this._mirror.commands, memorySize: () => this._size.run(this._session.sessionProfileId) }; }
 
     /** Fires when this extension's agent moves to another profile; the secondant listens. */
-    private readonly _profileListeners = new Set<(name: string) => void>();
-
-    /** A plain set, not `vscode.EventEmitter`: the root holds no `vscode.*` value (F6). */
-    readonly onDidChangeProfile = (listener: (name: string) => void): { dispose(): void } => {
-        this._profileListeners.add(listener);
-        return { dispose: () => { this._profileListeners.delete(listener); } };
-    };
-
-    /** Tell every listener, each once: a listener added while firing hears the next change. */
-    private _fireProfileChanged(name: string): void {
-        for (const listener of Array.from(this._profileListeners)) {
-            listener(name);
-        }
-    }
+    readonly onDidChangeProfile = (listener: (name: string) => void): { dispose(): void } =>
+        this._profileLink.onDidChange(listener);
 
     /**
      * The secondant may not share the primary's profile. Returns true when it had to let go, so
      * the caller can say so: the link is dropped and the pane's picker opens on its own.
      */
-    dropSharedProfile(primaryProfile: string): boolean {
-        if (!primaryProfile || this.activeProfile !== primaryProfile) {
-            return false;
-        }
-        this._connection.drop();
-        this._log(`Profile "${primaryProfile}" belongs to the primary; disconnected`);
-        this._postMessage({ type: 'openProfilePicker' });
-        return true;
-    }
+    public dropSharedProfile(primaryProfile: string): boolean { return this._profileLink.dropIfShared(primaryProfile); }
 
     // ---- Session State ----
     private _historyDir: string;
@@ -202,7 +163,7 @@ export class App implements vscode.WebviewViewProvider {
     private readonly _budget = new Budget({
         item: createEditorStatusBar(),
         own: () => ({ profile: this._profiles.resolveTarget().cliProfile, label: this._profiles.displayName, connected: !!this._connection.acp }),
-        other: () => this._presence.live().find(row => row.cliProfile === this._siblingProfile && row.role !== this._id.role),
+        other: () => this._presence.live().find(row => row.cliProfile === this._profileLink.sibling() && row.role !== this._id.role),
         watch: (handler) => this._presence.watch(handler),
         credentials: (profile) => credentialFor(profile),
         balance: fetchDeepSeekBalance,
@@ -291,6 +252,9 @@ export class App implements vscode.WebviewViewProvider {
 
     /** The extension's own lifecycle: the two reloads, and the quiesce both start with. */
     private readonly _reload: Reload;
+
+    /** The other pane's profile, the rule against sharing it, and the change listeners. */
+    private readonly _profileLink: ProfileLink;
 
     /** Permissions: the profile's approval mode and the red action, with its own store. */
     private readonly _approvals: Approvals;
@@ -426,7 +390,7 @@ export class App implements vscode.WebviewViewProvider {
             heldElsewhere: () => this._presence.live().map(row => row.cliProfile).filter(Boolean),
             excludedProfiles: () => excludedProfiles({
                 primary: this._primary?.activeProfile || '',
-                sibling: this._siblingProfile,
+                sibling: this._profileLink.sibling(),
                 elsewhere: this._presence.live(),
             }),
         });
@@ -607,7 +571,7 @@ export class App implements vscode.WebviewViewProvider {
             postWebviewLog: (line, level) => this._postWebviewLog(line, level),
             steerNotice: (text) => this._log(text),
             profileChanged: (name) => {
-                this._fireProfileChanged(name);
+                this._profileLink.fire(name);
                 // Presence is not written here: a switch only sets the selection, and a profile the
                 // guarantee refuses must not be announced. The connect that lands writes it.
                 // Push it up too: the primary's picker must stop offering this profile.
@@ -673,6 +637,12 @@ export class App implements vscode.WebviewViewProvider {
             lifecycle: this._lifecycle,
             selectionId: () => this._profiles.selectionId,
             commands: this._commands,
+        });
+        this._profileLink = new ProfileLink({
+            log: (line) => this._log(line),
+            post: (msg) => this._postMessage(msg),
+            profiles: this._profiles,
+            connection: this._connection,
         });
 
         // Last, and only here: the item draws once as it starts, and its first draw asks this
@@ -974,7 +944,7 @@ export class App implements vscode.WebviewViewProvider {
         this._historyViewer.dispose();
         this._peers.dispose();
         this._output.dispose();
-        this._profileListeners.clear();
+        this._profileLink.dispose();
         this._presence.dispose();
         this._budget.dispose();
     }
