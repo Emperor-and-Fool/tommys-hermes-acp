@@ -38,27 +38,57 @@ def _request_trigger_schema():
     type requires it. Per-type requirements are still enforced in code (a refusal names what is
     missing), so the schema can stay this permissive.
     """
-    types = triggers.TRIGGER_TYPES
+    types = triggers.TYPES
+    available_reports = sorted(name for name, spec in triggers.REPORTS.items() if spec.get('available'))
+    windows = sorted(name for name, spec in triggers.WHENS.items() if spec.get('available'))
     properties = {
         'type': {
             'type': 'string',
             'enum': sorted(types),
             'description': 'The trigger type. ' + ' '.join(
-                '{!r}: {}'.format(name, spec.get('description', '')) for name, spec in sorted(types.items())),
+                '{!r}: {}'.format(name, spec.get('label', '')) for name, spec in sorted(types.items())),
+        },
+        'goal': {
+            'type': 'string',
+            'description': ('What should be true when it has worked — required for every type, and '
+                            'the reason the run exists.'),
+        },
+        'deliver': {
+            'type': 'string',
+            'description': ("Where the run's answer goes (bot-chat:<profile>, local, …). Omit it if "
+                            'unsure; the approving user picks the target.'),
         },
     }
-    required = None
     for spec in types.values():
-        mine = {name for name, rule in spec.get('fields', {}).items() if rule.get('required')}
-        required = mine if required is None else (required & mine)
         for name, rule in spec.get('fields', {}).items():
-            if name not in properties:
-                properties[name] = {'type': rule.get('type', 'string'),
-                                    'description': rule.get('description', '')}
+            if name == 'when':
+                continue
+            if name == 'reports':
+                properties['reports'] = {
+                    'type': 'array',
+                    'items': {'type': 'string', 'enum': available_reports},
+                    'minItems': 1,
+                    'description': rule.get('description', ''),
+                }
+                continue
+            properties[name] = {'type': rule.get('type', 'string'),
+                                'description': rule.get('description', '')}
+    when_properties = {'window': {'type': 'string', 'enum': windows,
+                                  'description': 'Which window: ' + ' '.join(
+                                      '{!r}: {}'.format(name, triggers.WHENS[name].get('label', ''))
+                                      for name in windows)}}
+    for window in windows:
+        for name, rule in triggers.WHENS[window].get('fields', {}).items():
+            if name not in when_properties:
+                when_properties[name] = {'type': rule.get('type', 'string'),
+                                         'description': rule.get('description', '')}
+    properties['when'] = {'type': 'object', 'properties': when_properties,
+                          'required': ['window'],
+                          'description': 'The window the trigger lives in (start/deadline/retry/fallback).'}
     return {
         'type': 'object',
         'properties': properties,
-        'required': ['type'] + sorted(required or ()),
+        'required': ['type', 'goal'],
         'additionalProperties': False,
     }
 
@@ -185,9 +215,10 @@ TOOLS = [
         'name': 'request_trigger',
         'description': (
             'Ask for a trigger — a scheduled wake-up whose message is approved by the user, not by '
-            'you. This stores a pending request and creates nothing: no job runs, nothing is '
-            'scheduled. The answer carries a request_id; tell your user the exact approval command '
-            'it gives you and wait. You cannot approve: approval is not one of your tools.'
+            'you. FIRST call trigger_types and interview the user as its INTAKE rules say; then send '
+            'ONE whole request here. This stores a pending request and creates nothing: no job runs, '
+            'nothing is scheduled. The answer carries a request_id; tell your user the exact approval '
+            'command it gives you and wait. You cannot approve: approval is not one of your tools.'
         ),
         'inputSchema': _request_trigger_schema(),
     },
@@ -211,6 +242,68 @@ TOOLS = [
             'required': ['job_id'],
             'additionalProperties': False,
         },
+    },
+    {
+        'name': 'reschedule_trigger',
+        'description': (
+            'Ask for ONE follow-up run of a trigger, inside the window that was approved with it. Use '
+            'it when you asked the user something and they have not answered yet, or when the goal is '
+            'not reached. The window and its deadline were approved already, so this needs no new '
+            'approval — but the code refuses anything past the deadline, and then you deliver one-way '
+            'instead. Give in= (a duration like "20m") or at= ("HH:MM" or an ISO timestamp).'
+        ),
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'job_id': {'type': 'string', 'description': 'The trigger id the prompt carried.'},
+                'in': {'type': 'string', 'description': "How long from now, e.g. '20m'."},
+                'at': {'type': 'string', 'description': "A local 'HH:MM' or an ISO timestamp."},
+            },
+            'required': ['job_id'],
+            'additionalProperties': False,
+        },
+    },
+    {
+        'name': 'mark_trigger_done',
+        'description': (
+            'Record that today\'s goal was met for a trigger, so its deadline run stays quiet instead '
+            'of repeating a briefing you already gave. Call it once, after you delivered.'
+        ),
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'job_id': {'type': 'string', 'description': 'The trigger id.'},
+                'note': {'type': 'string', 'description': 'Optional one line on what was done.'},
+            },
+            'required': ['job_id'],
+            'additionalProperties': False,
+        },
+    },
+    {
+        'name': 'read_bot_chat',
+        'description': (
+            "The last messages of this profile's Bot Chat: where a delivered question and the user's "
+            'answer live. A follow-up run cannot see the chat by itself — read it here before asking '
+            'again. Read-only.'
+        ),
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'limit': {'type': 'integer', 'description': 'How many messages, newest last. Default 8.'},
+                'since_minutes': {'type': 'integer',
+                                  'description': 'Only messages newer than this many minutes.'},
+            },
+            'additionalProperties': False,
+        },
+    },
+    {
+        'name': 'trigger_types',
+        'description': (
+            'The catalogue: the trigger types, the report/delivery/window blocks they are built from, '
+            'and the INTAKE rules for interviewing the user before request_trigger. Read it before '
+            'asking the user anything. Read-only.'
+        ),
+        'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
     },
 ]
 
@@ -255,6 +348,17 @@ class Server:
             return triggers.request_trigger(self.profile, arguments.get('type'), fields)
         if name == 'read_trigger':
             return triggers.read_trigger(self.profile, arguments.get('job_id'))
+        if name == 'reschedule_trigger':
+            return triggers.reschedule_trigger(self.profile, arguments.get('job_id'),
+                                               in_=arguments.get('in'), at=arguments.get('at'))
+        if name == 'mark_trigger_done':
+            return triggers.mark_trigger_done(self.profile, arguments.get('job_id'),
+                                              note=arguments.get('note'))
+        if name == 'read_bot_chat':
+            return triggers.read_bot_chat(self.profile, limit=arguments.get('limit'),
+                                          since_minutes=arguments.get('since_minutes'))
+        if name == 'trigger_types':
+            return triggers.catalogue()
         raise toolbox.ToolboxError('unknown tool {!r}'.format(name))
 
     def handle(self, message):

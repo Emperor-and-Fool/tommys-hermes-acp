@@ -178,8 +178,12 @@ Tools (identical names to the library, arguments without `profile`):
 | `create_session` | `title`, `cwd` | the session; `project` or a `warning` when the folder belongs to no project; `created` false when the title exists (cwd left as stored) |
 | `find_sessions` | `title` and/or `project` (at least one) | the matching sessions, newest first |
 | `create_cron_job` | `name`, `schedule`, and optionally `script`, `no_agent`, `prompt`, `workdir`, `catch_up`, `grace_minutes`, `paused`, `deliver`, `repeat` | the job; `created` false when the name already exists |
-| `request_trigger` | the catalogue's fields for the type, plus `type` | the pending request and the approval command; creates nothing |
-| `read_trigger` | `job_id` | the approved message, verified against the register; a refusal otherwise |
+| `request_trigger` | `type`, `goal` and the type's fields (`task`+`schedule`, or `reports`+`when`) | the pending request and the approval command; creates nothing |
+| `read_trigger` | `job_id` | the approved message, verified against the register, with the window state; a refusal otherwise |
+| `reschedule_trigger` | `job_id`, `in` or `at` | one follow-up inside the approved window; `allowed: false` past the deadline |
+| `mark_trigger_done` | `job_id`, optional `note` | records that today's goal was met |
+| `read_bot_chat` | `limit`, `since_minutes` | the tail of the profile's Bot Chat session |
+| `trigger_types` | — | the catalogue: blocks, types, intake rules |
 
 A tool failure comes back as an MCP tool result with `isError: true` and one readable sentence — not
 as a protocol error, so the agent can read it and try again. Run it by hand to check a registration:
@@ -192,8 +196,20 @@ user with the cronjob tool — so a stored prompt is text the agent could have w
 do not try to lock that out; they make it detectable, and the agent never acts on text it could have
 changed.
 
-The **catalogue** is code (`TRIGGER_TYPES` in `triggers.py`): a type is an entry, its fields are the
-request's arguments. Today one type: `reminder` (`task`, `goal`, `schedule`, optional `deliver`).
+The **catalogue** is code and plain data (`triggers.py`): building blocks, and types that combine
+them. A new behaviour is a new block or a new combination, never a new code path.
+
+| Block | Entries |
+|---|---|
+| `REPORTS` (what) | `agenda`, `mail`, `watchlist` — each with a `how` line for the agent; `tasks` is declared **not available** (no task store yet) |
+| `DELIVERIES` (how) | `one_way` (write it and send it), `briefing` (ask first, then tell, then talk) |
+| `WHENS` (window) | `at`, `once_until_done`, `daily_until_done`, `daily_deadline` (start, deadline, retry_every, fallback); `on_watch` is declared **not available** |
+| `TYPES` (combinations) | `reminder` = at + one_way + task; `briefing` = report[] + briefing + a dated window |
+
+Every type requires a `goal`. `catalogue()` — the `trigger_types` tool, or `cli.py trigger-types` —
+returns the blocks, the types, and the **INTAKE** rules: interview one question at a time, derive the
+questions from the blocks the type uses, skip what is already clear, say when a block is not
+available, repeat the whole request back, and only then call `request_trigger`.
 
 1. **Ask** — `request_trigger` (MCP only). Validated against the catalogue, stored as pending in
    `<app>/aimassist/pending/<request-id>.json`. Nothing runs, nothing is scheduled; the answer gives
@@ -237,6 +253,30 @@ A cron-triggered agent turn is offered the profile's MCP tools like any other tu
 gateway knows them*. When the gateway's registered manifest predates a tool, the cron turn does not
 have it either; the prompt therefore names the CLI door as well, and both doors call the same
 function.
+
+### Windows: retries, the deadline, and the answer
+
+A window with a deadline (`daily_deadline`, `daily_until_done`, `once_until_done`) is approved
+together with its retries, so a follow-up needs no new approval:
+
+* `reschedule_trigger(trigger_id, in='20m')` (or `at='HH:MM'` / an ISO stamp) asks the CODE for one
+  follow-up run. It is allowed only inside the window and never past its deadline; past it, the
+  answer is `allowed: false` with the window's `fallback` (default `one_way`) and the instruction to
+  deliver now. The code removes the previous follow-up before creating the next, so a retry loop
+  never piles up jobs.
+* A `daily_deadline` briefing gets a second daily job at the deadline (`… · deadline`). Its prompt
+  says "this is the deadline run": if today's report has not been delivered, it goes out one-way.
+* `mark_trigger_done(trigger_id)` records that today's goal was met; `read_trigger` then answers
+  `already_done_today: true` and the deadline run says nothing.
+* `read_bot_chat(limit=8)` returns the tail of the profile's **Bot Chat** session — where a delivered
+  question and the user's reply actually live. A cron run cannot see that session by itself, so a
+  follow-up reads it there before asking again.
+
+Where the answer lands, measured on this host (2026-12-07): a `bot-chat:<profile>` delivery writes
+into the profile's session titled `Bot Chat` (source `local`; iris's session had 246 messages, 36 of
+them the user's) and wakes the bot, which replies in that same session. The trigger's own one-off
+session is a different session and ends with the run — so the loop closes only by reading `Bot Chat`,
+which is what `read_bot_chat` does.
 
 ## Output and exit codes
 

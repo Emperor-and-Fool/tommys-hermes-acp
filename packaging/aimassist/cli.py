@@ -13,7 +13,10 @@ envelope — every step lives in toolbox.py, so the agent-facing MCP door (later
   cli.py pending                                     # trigger requests waiting for the user
   cli.py approve <request-id> --deliver bot-chat:iris  # the user only; never an agent
   cli.py read-trigger --profile iris --job <trigger-id>
-  cli.py trigger-types                               # the catalogue
+  cli.py trigger-types [--type briefing]             # the catalogue, blocks and intake rules
+  cli.py reschedule  --profile iris --job <id> --in 20m
+  cli.py mark-done   --profile iris --job <id> --note "delivered"
+  cli.py read-bot-chat --profile iris --limit 6
 
 Answers, on stdout, always one object:
 
@@ -85,8 +88,24 @@ def build_parser():
     read.add_argument('--profile', required=True, help="the agent's profile, e.g. iris")
     read.add_argument('--job', required=True, help='the trigger id the prompt carried')
 
-    types = commands.add_parser('trigger-types', help='the catalogue: types and their fields')
+    types = commands.add_parser('trigger-types', help='the catalogue: blocks, types and intake rules')
     types.add_argument('--type', help='one type only')
+
+    resched = commands.add_parser('reschedule', help='a follow-up inside an approved window')
+    resched.add_argument('--profile', required=True, help="the agent's profile, e.g. iris")
+    resched.add_argument('--job', required=True, help='the trigger id')
+    resched.add_argument('--in', dest='minutes', help="how long from now, e.g. '20m'")
+    resched.add_argument('--at', help="a local 'HH:MM' or an ISO timestamp")
+
+    done = commands.add_parser('mark-done', help="record that today's goal was met")
+    done.add_argument('--profile', required=True, help="the agent's profile, e.g. iris")
+    done.add_argument('--job', required=True, help='the trigger id')
+    done.add_argument('--note', help='one line on what was done')
+
+    chat = commands.add_parser('read-bot-chat', help="the tail of this profile's Bot Chat")
+    chat.add_argument('--profile', required=True, help="the agent's profile, e.g. iris")
+    chat.add_argument('--limit', type=int, help='how many messages, default 8')
+    chat.add_argument('--since-minutes', type=int, help='only newer than this many minutes')
 
     return parser
 
@@ -111,8 +130,18 @@ def main(argv):
         elif args.function == 'read-trigger':
             result = triggers.read_trigger(args.profile, args.job)
         elif args.function == 'trigger-types':
-            result = triggers.TRIGGER_TYPES if args.type is None else {
-                args.type: triggers.TRIGGER_TYPES.get(args.type, 'unknown type')}
+            catalogue = triggers.catalogue()
+            result = catalogue if args.type is None else {
+                'type': catalogue['types'].get(args.type, 'unknown type'),
+                'intake': catalogue['intake'],
+                'blocks': {name: catalogue[name] for name in ('reports', 'deliveries', 'whens')}}
+        elif args.function == 'reschedule':
+            result = triggers.reschedule_trigger(args.profile, args.job, in_=args.minutes, at=args.at)
+        elif args.function == 'mark-done':
+            result = triggers.mark_trigger_done(args.profile, args.job, note=args.note)
+        elif args.function == 'read-bot-chat':
+            result = triggers.read_bot_chat(args.profile, limit=args.limit,
+                                            since_minutes=args.since_minutes)
         else:
             result = toolbox.find_sessions(args.profile, title=args.title, project=args.project)
     except toolbox.ToolboxError as exc:
