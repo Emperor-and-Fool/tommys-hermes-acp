@@ -12,7 +12,6 @@ import * as path from 'path';
 import { ModelState } from './models/modelState';
 import { Budget } from './budget/budget';
 import { fetchDeepSeekBalance } from './budget/providers/deepseek';
-import { normalizeHermesCliProfile } from './environment/hermesProfile';
 import { credentialFor } from './environment/providerKey';
 import { EnvironmentDetection } from './environment/detection';
 import { ensureDataHome, onStoreWriteError } from './store/connection';
@@ -20,8 +19,7 @@ import { runMigrations } from './store/migrations';
 import { ProfilesStore } from './store/profiles';
 import { presenceInstanceId, PresenceStore } from './store/presence';
 import { ProfilePresence } from './environment/presence';
-import { getLocale, getWebviewLocale, initI18n, t } from './i18n';
-import { SupportedLocale } from '../shared/i18n';
+import { getWebviewLocale, t } from './i18n';
 import type { ExtensionIdentity } from '../shared/extensionId';
 import type { PrimaryProfileSource } from './activate';
 import { PeerExchange } from './chat/peerExchange';
@@ -64,6 +62,7 @@ import { HistoryStages } from './chat/historyAttach';
 import { HistoryStaging } from './chat/historyStaging';
 import { Reload } from './chat/reload';
 import { ProfileLink } from './environment/profileLink';
+import { ConfigApply } from './config/apply';
 import { Approvals } from './permissions/approvals';
 import { PermissionsStore } from './permissions/store';
 import { classifyLogLevel, LogLevel } from './logLevel';
@@ -185,8 +184,6 @@ export class App implements vscode.WebviewViewProvider {
         },
     });
 
-    private _webviewLocale?: SupportedLocale;
-
     /** Which model, from where: the chip, the switch, and the persisted choice. */
     private readonly _models: ModelState = new ModelState({
         acp: () => this._connection.acp,
@@ -212,9 +209,9 @@ export class App implements vscode.WebviewViewProvider {
         html: (webview) => this._getHtml(webview),
         wire: (webview, surface) => this._wireMessages(webview, surface),
         activeTabTitle: () => this._session.tabs.find(item => item.id === this._session.activeId)?.title || t('newChat'),
-        onViewResolved: () => { this._webviewLocale = getLocale(); },
+        onViewResolved: () => { this._config.viewResolved(); },
         onViewVisible: () => {
-            this._syncWebviewLocale();
+            this._config.syncWebviewLocale();
             this._rootPicker.railShown();
             if (!this._connection.acp) {
                 this._connection.connect();
@@ -255,6 +252,9 @@ export class App implements vscode.WebviewViewProvider {
 
     /** The other pane's profile, the rule against sharing it, and the change listeners. */
     private readonly _profileLink: ProfileLink;
+
+    /** A settings change, a language change and the model sync they end in. */
+    private readonly _config: ConfigApply;
 
     /** Permissions: the profile's approval mode and the red action, with its own store. */
     private readonly _approvals: Approvals;
@@ -531,7 +531,7 @@ export class App implements vscode.WebviewViewProvider {
             sessionProfileId: () => this._session.sessionProfileId,
             detachActivePrompt: (id, options) => this._turn.detachActivePrompt(id, options),
             otherSessionIsPrompting: () => this._reload.otherSessionIsPrompting(),
-            syncModelStateForCurrentSession: () => this._syncModelStateForCurrentSession(),
+            syncModelStateForCurrentSession: () => this._config.syncModelState(),
             syncPromptUiIfReturningToOwner: () => this._turn.restoreOwnerPromptUi(),
             snapshotModelFromProfile: () => this._models.snapshotFromProfile(),
             saveCatalog: () => this._session.saveCatalog(),
@@ -605,7 +605,7 @@ export class App implements vscode.WebviewViewProvider {
             { dispose: this._rootPicker.start() },
             { dispose: this._approvals.start() },
             this._settings.onDidChange(affects => {
-                void this._onConfigurationChanged(affects);
+                void this._config.applyChange(affects);
             })
         );
         this._send = new SendTurn({
@@ -644,6 +644,18 @@ export class App implements vscode.WebviewViewProvider {
             profiles: this._profiles,
             connection: this._connection,
         });
+        this._config = new ConfigApply({
+            post: (msg) => this._postMessage(msg),
+            postConfig: () => this._postConfig(),
+            settings: this._settings,
+            profiles: this._profiles,
+            approvals: this._approvals,
+            connection: this._connection,
+            models: this._models,
+            session: this._session,
+            otherSessionIsPrompting: () => this._reload.otherSessionIsPrompting(),
+            boundSessionId: () => this._acpBoundSessionId,
+        });
 
         // Last, and only here: the item draws once as it starts, and its first draw asks this
         // window for the connection, the profile and the presence table — all three exist now.
@@ -655,54 +667,8 @@ export class App implements vscode.WebviewViewProvider {
 
     public configureEnvironment(): void { this._detection.configureEnvironment(); }
 
-    private async _onConfigurationChanged(affects: (key: string) => boolean): Promise<void> {
-        if (affects('showThoughts') || affects('showToolCalls')) {
-            this._postConfig();
-        }
-        if (affects('models') || affects('defaultModel')) {
-            if (!this._models.isRuntimeSource()) {
-                this._models.reset();
-            }
-            void this._models.sync();
-        }
-        const reconnectKeys = ['path', 'profile'];
-        if (affects('profile')) {
-            // Another profile means another approvals.mode.
-            this._approvals.onProfileChanged();
-        }
-        if (reconnectKeys.some(key => affects(key))) {
-            if (affects('profile')) {
-                this._profiles.selectionId = normalizeHermesCliProfile(this._settings.get<string>('profile'));
-            }
-            await this._connection.reconnectForConfig();
-        }
-    }
-
-    /** Push updated locale strings when VS Code display language changes. */
-    public updateLocale(): void {
-        this._webviewLocale = undefined;
-        this._syncWebviewLocale();
-    }
-
-    private _syncWebviewLocale(): void {
-        const current = initI18n();
-        if (current === this._webviewLocale) {
-            return;
-        }
-        this._webviewLocale = current;
-        this._postMessage({ type: 'setLocale', locale: getWebviewLocale() });
-        this._session.postList();
-    }
-
-    private async _syncModelStateForCurrentSession(): Promise<void> {
-        await this._models.sync();
-        if (this._reload.otherSessionIsPrompting()) {
-            return;
-        }
-        if (this._acpBoundSessionId === this._session.activeId) {
-            await this._models.applySessionPreference();
-        }
-    }
+    /** Push updated locale strings when the editor's display language changes. */
+    public updateLocale(): void { this._config.updateLocale(); }
 
     /** Phase 3: another session's transcript, read-only, in one temporary editor tab. */
     public openHistoryViewer(hermesSessionId: string, title: string): void {
@@ -747,7 +713,7 @@ export class App implements vscode.WebviewViewProvider {
 
         this._log('WebView ready');
         this._surfaces.postRole(surface);
-        this._syncWebviewLocale();
+        this._config.syncWebviewLocale();
         this._postPluginInfo();
         this._session.postList();
         // The tree is its own message: a fresh pane that never hears it draws every tab on the plane.
