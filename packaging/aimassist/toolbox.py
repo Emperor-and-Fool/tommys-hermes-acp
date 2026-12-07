@@ -684,6 +684,48 @@ def desktop_bin(profile=None):
     raise ToolboxError('Hermes Desktop not found (set AIMASSIST_DESKTOP_BIN to it)')
 
 
+GUI_ENV_KEYS = ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR',
+                'DBUS_SESSION_BUS_ADDRESS', 'XDG_SESSION_TYPE')
+
+
+def _gui_env():
+    """The environment a GUI needs. A cron-run agent has none: no DISPLAY, no bus.
+
+    Harvested from a live GUI process of this user when the calling environment lacks it, because
+    XAUTHORITY carries a random file name per session; falls back to the usual per-user paths.
+    """
+    env = dict(os.environ)
+    if env.get('DISPLAY'):
+        return env
+    uid = os.getuid()
+    with contextlib.suppress(OSError):
+        for entry in os.listdir('/proc'):
+            if not entry.isdigit():
+                continue
+            try:
+                if os.stat('/proc/' + entry).st_uid != uid:
+                    continue
+                with open('/proc/' + entry + '/environ', 'rb') as handle:
+                    raw = handle.read()
+            except OSError:
+                continue
+            pairs = {}
+            for item in raw.decode('utf-8', 'replace').split('\x00'):
+                if '=' in item:
+                    key, value = item.split('=', 1)
+                    pairs[key] = value
+            if pairs.get('DISPLAY') and (pairs.get('XAUTHORITY') or pairs.get('WAYLAND_DISPLAY')):
+                for key in GUI_ENV_KEYS:
+                    if pairs.get(key):
+                        env[key] = pairs[key]
+                return env
+    env.setdefault('DISPLAY', ':0')
+    env.setdefault('WAYLAND_DISPLAY', 'wayland-0')
+    env.setdefault('XDG_RUNTIME_DIR', '/run/user/{}'.format(uid))
+    env.setdefault('DBUS_SESSION_BUS_ADDRESS', 'unix:path=/run/user/{}/bus'.format(uid))
+    return env
+
+
 def open_desktop(profile, session_id, voice=True):
     """Open Hermes Desktop on THAT session — and with ``voice``, its microphone too.
 
@@ -697,12 +739,16 @@ def open_desktop(profile, session_id, voice=True):
     binary = desktop_bin(profile)
     log = os.path.join(profile_home(profile), 'cache', 'scratch', 'aimassist_desktop.log')
     os.makedirs(os.path.dirname(log), exist_ok=True)
+    try:
+        log_offset = os.path.getsize(log)
+    except OSError:
+        log_offset = 0
 
     def launch(url, cold):
         argv = [binary] + ([f'--profile={profile}'] if cold else []) + [url]
         with open(log, 'a', encoding='utf-8') as handle:
             subprocess.Popen(argv, stdout=handle, stderr=handle, stdin=subprocess.DEVNULL,
-                             start_new_session=True)
+                             start_new_session=True, env=_gui_env())
 
     running = bool(subprocess.run(['pgrep', '-f', 'linux-unpacked/Hermes'],
                                   capture_output=True, text=True).stdout.strip())
@@ -713,6 +759,14 @@ def open_desktop(profile, session_id, voice=True):
         time.sleep(2.0)
         launch(plain + '?voice=1', cold=False)
         opened = 'session+voice'
+    time.sleep(3.0)
+    with contextlib.suppress(OSError):
+        with open(log, 'r', encoding='utf-8', errors='replace') as handle:
+            handle.seek(log_offset)
+            tail = handle.read()[-4000:]  # only what THIS call appended
+        if 'Missing X server' in tail or 'platform failed to initialize' in tail:
+            raise ToolboxError('the Desktop could not start: its environment has no display '
+                               '(DISPLAY/XAUTHORITY were not usable). Log: {}'.format(log))
     return {'ok': True, 'session_id': session_id, 'opened': opened,
             'already_running': running, 'binary': binary, 'log': log}
 
