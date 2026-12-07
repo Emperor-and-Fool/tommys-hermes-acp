@@ -34,8 +34,13 @@ export interface ReloadHost {
     lifecycle: TabLifecycle;
     /** The profile to reconnect on: the one the window is set to. */
     selectionId(): string;
-    /** The editor's own commands: reloading the window is one of them. */
-    commands: { reloadWindow(): Promise<void> };
+    /** The editor's own commands: the window reload, and the marketplace check. */
+    commands: {
+        reloadWindow(): Promise<void>;
+        checkForUpdate(extensionId: string): Promise<void>;
+    };
+    /** This extension, as the marketplace names it. */
+    extensionId(): string;
 }
 
 export class Reload {
@@ -49,6 +54,12 @@ export class Reload {
     /** The ⋯ menu / router: reload the window, which restarts this extension. */
     reloadExtension(): void {
         void this._reloadExtension();
+    }
+
+    /** The ⋯ menu's own check: ask the marketplace, then show the extension in the editor's list. */
+    async checkForUpdate(): Promise<void> {
+        this._host.log('Checking for extension updates');
+        await this._host.commands.checkForUpdate(this._host.extensionId());
     }
 
     /**

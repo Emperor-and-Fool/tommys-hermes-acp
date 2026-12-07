@@ -637,6 +637,7 @@ export class App implements vscode.WebviewViewProvider {
             lifecycle: this._lifecycle,
             selectionId: () => this._profiles.selectionId,
             commands: this._commands,
+            extensionId: () => this._extensionId,
         });
         this._profileLink = new ProfileLink({
             log: (line) => this._log(line),
@@ -893,12 +894,7 @@ export class App implements vscode.WebviewViewProvider {
 
     public reloadExtension(): void { this._reload.reloadExtension(); }
 
-    public checkForUpdate(): void { void this._checkForUpdate(); }
-
-    private async _checkForUpdate(): Promise<void> {
-        this._log('Checking for extension updates');
-        await this._commands.checkForUpdate(this._extensionId);
-    }
+    public checkForUpdate(): void { void this._reload.checkForUpdate(); }
 
     public dispose(): void {
         this._turn.clearStallHint();
