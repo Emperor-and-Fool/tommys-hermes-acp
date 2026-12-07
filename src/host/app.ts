@@ -62,6 +62,7 @@ import { patchLockPathFor } from './store/paths';
 import { PromptRunner } from './chat/promptRunner';
 import { HistoryStages } from './chat/historyAttach';
 import { HistoryStaging } from './chat/historyStaging';
+import { Reload } from './chat/reload';
 import { Approvals } from './permissions/approvals';
 import { PermissionsStore } from './permissions/store';
 import { classifyLogLevel, LogLevel } from './logLevel';
@@ -172,7 +173,7 @@ export class App implements vscode.WebviewViewProvider {
             : '',
         log: (line) => this._log(line),
         post: (msg) => this._postMessage(msg),
-        otherSessionIsPrompting: () => this._otherSessionIsPrompting(),
+        otherSessionIsPrompting: () => this._reload.otherSessionIsPrompting(),
         acpStatus: () => this._connection.acp?.status,
         isViewingPromptSession: () => !this._turn.promptSessionId || this._turn.promptSessionId === this._session.activeId,
         cancelPendingPermissions: () => this._turn.cancelPendingPermissions(),
@@ -234,7 +235,7 @@ export class App implements vscode.WebviewViewProvider {
         profileScope: () => ({ historyDir: this._historyDir, sessionProfileId: this._session.sessionProfileId }),
         post: (msg) => this._postMessage(msg),
         log: (line) => this._log(line),
-        otherSessionIsPrompting: () => this._otherSessionIsPrompting(),
+        otherSessionIsPrompting: () => this._reload.otherSessionIsPrompting(),
         detachOtherPrompt: () => this._turn.detachActivePrompt(this._turn.promptSessionId!, { savePartial: true }),
         setBoundSessionId: (id) => { this._acpBoundSessionId = id; },
     });
@@ -287,6 +288,9 @@ export class App implements vscode.WebviewViewProvider {
 
     /** Another conversation's transcript, ticked: the chip, the lookup and the slice that travels. */
     private readonly _history: HistoryStaging;
+
+    /** The extension's own lifecycle: the two reloads, and the quiesce both start with. */
+    private readonly _reload: Reload;
 
     /** Permissions: the profile's approval mode and the red action, with its own store. */
     private readonly _approvals: Approvals;
@@ -562,7 +566,7 @@ export class App implements vscode.WebviewViewProvider {
             promptSessionId: () => this._turn.promptSessionId,
             sessionProfileId: () => this._session.sessionProfileId,
             detachActivePrompt: (id, options) => this._turn.detachActivePrompt(id, options),
-            otherSessionIsPrompting: () => this._otherSessionIsPrompting(),
+            otherSessionIsPrompting: () => this._reload.otherSessionIsPrompting(),
             syncModelStateForCurrentSession: () => this._syncModelStateForCurrentSession(),
             syncPromptUiIfReturningToOwner: () => this._turn.restoreOwnerPromptUi(),
             snapshotModelFromProfile: () => this._models.snapshotFromProfile(),
@@ -658,16 +662,22 @@ export class App implements vscode.WebviewViewProvider {
             resolveExecutable: () => this._detection.resolveExecutable(),
             forward: (ref, body, to) => this.forwardMessage(undefined, undefined, ref, body, to),
         });
+        this._reload = new Reload({
+            log: (line) => this._log(line),
+            post: (msg) => this._postMessage(msg),
+            turn: this._turn,
+            session: this._session,
+            connection: this._connection,
+            models: this._models,
+            peers: this._peers,
+            lifecycle: this._lifecycle,
+            selectionId: () => this._profiles.selectionId,
+            commands: this._commands,
+        });
 
         // Last, and only here: the item draws once as it starts, and its first draw asks this
         // window for the connection, the profile and the presence table — all three exist now.
         this._budget.start();
-    }
-
-    private _otherSessionIsPrompting(): boolean {
-        return this._connection.acp?.status === 'prompting'
-            && !!this._turn.promptSessionId
-            && this._turn.promptSessionId !== this._session.activeId;
     }
 
     /** Commands from extension.ts. The work lives in environment/detection.ts. */
@@ -716,7 +726,7 @@ export class App implements vscode.WebviewViewProvider {
 
     private async _syncModelStateForCurrentSession(): Promise<void> {
         await this._models.sync();
-        if (this._otherSessionIsPrompting()) {
+        if (this._reload.otherSessionIsPrompting()) {
             return;
         }
         if (this._acpBoundSessionId === this._session.activeId) {
@@ -943,45 +953,11 @@ export class App implements vscode.WebviewViewProvider {
 
     public openFaq(): void { this._postMessage({ type: 'openFaq' }); }
 
-    public reloadSession(): void { void this._handleReloadSession(); }
+    public reloadSession(): void { this._reload.reloadSession(); }
 
-    public reloadExtension(): void { void this._handleReloadExtension(); }
+    public reloadExtension(): void { this._reload.reloadExtension(); }
 
     public checkForUpdate(): void { void this._checkForUpdate(); }
-
-    private async _handleReloadSession(): Promise<void> {
-        this._log('Reload session requested');
-        this._quiesceTurn();
-
-        this._connection.drop();
-        this._models.reset();
-        this._connection.tokenUsage = null;
-        this._connection.postTokenUsage();
-
-        this._postMessage({ type: 'newChat' });
-        await this._connection.connect(this._profiles.selectionId || undefined);
-        this._peers.expireStalePeers();
-        this._lifecycle.restoreMessages();
-    }
-
-    private async _handleReloadExtension(): Promise<void> {
-        this._log('Reload extension requested');
-        this._quiesceTurn();
-        await this._commands.reloadWindow();
-    }
-
-    /**
-     * Stop the turn in flight and put what it produced on disk. Both reload paths start here:
-     * the window reload and the session reload differ only in what they do next.
-     */
-    private _quiesceTurn(): void {
-        this._turn.sendEpoch++;
-        this._turn.flushThought();
-        this._turn.saveAssistantText();
-        this._turn.cancelPendingPermissions();
-        this._session.saveCurrent();
-        this._session.persistMessages();
-    }
 
     private async _checkForUpdate(): Promise<void> {
         this._log('Checking for extension updates');
