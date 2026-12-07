@@ -17,11 +17,11 @@ itself. Triggers do not try to lock that out. They DETECT it:
 * When a job fires the agent calls `read_trigger(<id>)`: the message is handed over only while its
   hash still matches the register. An edited, deleted or unregistered message is refused, and the
   agent is told to report it instead of acting on text it could have changed.
-* A window with retries (`daily_deadline`, `daily_until_done`, `once_until_done`) lets the agent ask
-  for a **follow-up** with `reschedule_trigger(<id>, in=/at=)`. The code allows that only inside the
-  approved window and never past its deadline; a run that is refused delivers one-way instead.
-  `mark_trigger_done` records that today's goal was met (so the deadline run stays quiet), and
-  `read_bot_chat` lets a follow-up see what the user answered in the profile's Bot Chat.
+* A window with a deadline (`daily_deadline`, `daily_until_done`, `once_until_done`) also carries
+  what should happen when that deadline arrives — as the requester wrote it and the user approved it,
+  part of the message and nothing else. `reschedule_trigger(<id>, in=/at=)` only enforces the window
+  that was approved; `read_bot_chat` lets a follow-up see what the user answered; `mark_trigger_done`
+  records that the goal was met.
 
 Standard library only.
 """
@@ -153,9 +153,6 @@ WHENS = {
                          'description': "Local time the day's window closes, 'HH:MM'."},
             'retry_every': {'type': 'string', 'required': False,
                             'description': "How long to wait before a follow-up. Default 30m."},
-            'fallback': {'type': 'string', 'required': False,
-                         'description': ("Delivery used at the deadline if the goal is not met: "
-                                         "'one_way' (default).")},
         },
     },
     'on_watch': {
@@ -210,8 +207,8 @@ INTAKE = {
         'reports': 'Ask which reports to include, offering only the available ones.',
         'delivery': ('Ask how the user wants it handed over: written and sent (one_way), or asked '
                      'first and talked through (briefing).'),
-        'when': ('Ask when it should run and by when it must be done; a window with a deadline lets '
-                 'the run retry and fall back.'),
+        'when': ('Ask when it should run, and by when it must be done — including what the user wants '
+                 'to happen when that moment arrives; that answer belongs in the instruction.'),
     },
 }
 
@@ -499,11 +496,6 @@ def _validate_briefing(fields):
         if not deadline:
             raise toolbox.ToolboxError("once_until_done needs 'deadline': '2h' or an ISO timestamp")
         stored_when['deadline'] = deadline
-    fallback = str(when_in.get('fallback') or 'one_way').strip()
-    if fallback not in DELIVERIES or not DELIVERIES[fallback].get('available'):
-        raise toolbox.ToolboxError('unknown fallback delivery {!r}'.format(fallback))
-    stored_when['fallback'] = fallback
-
     stored = {'reports': chosen, 'when': stored_when}
     deliver = fields.get('deliver')
     if deliver:
@@ -619,7 +611,7 @@ def pending_requests(profile=None):
     return waiting
 
 
-def _trigger_prompt(trigger_id, profile, kind='main'):
+def _trigger_prompt(trigger_id, profile):
     cli = os.path.join(toolbox.profile_home(profile), 'scripts', 'aimassist', 'cli.py')
     text = (
         'Run AimAssist trigger {trigger_id}. Call the aimassist tool read_trigger with job_id '
@@ -628,13 +620,6 @@ def _trigger_prompt(trigger_id, profile, kind='main'):
         'Do what the verified message says, in your own words. If it refuses, report the refusal and '
         'do nothing else.'
     ).format(trigger_id=trigger_id, profile=profile, cli=cli)
-    if kind == 'deadline':
-        text += (' This is the DEADLINE run of the window: if today\'s report has not been delivered, '
-                 'deliver it now one-way without asking; if it has, say nothing.')
-    elif kind == 'followup':
-        text += (' This is a follow-up inside the approved window: check the user\'s answer with '
-                 'read_bot_chat; if there is one, act on it; if not, either reschedule_trigger again '
-                 'inside the window or deliver one-way.')
     return text
 
 
@@ -681,7 +666,7 @@ def approve(request_id, deliver=None):
                 fields['schedule'], 'awaiting approval', deliver)
             created.append('main job')
             trigger_id = jobs['main']
-            window_note = {'window': 'at', 'at': fields['schedule'], 'fallback': 'one_way'}
+            window_note = {'window': 'at', 'at': fields['schedule']}
         else:
             when = fields['when']
             window_note = dict(when)
@@ -708,14 +693,6 @@ def approve(request_id, deliver=None):
                         '--prompt', _trigger_prompt(trigger_id, profile)], profile)
         created.append('main renamed')
 
-        if trigger_type == 'briefing' and window_note.get('deadline') and \
-                str(window_note.get('window', '')).startswith('daily'):
-            jobs['deadline'] = _new_paused_job(
-                profile, 'AimAssist · trigger {} · deadline'.format(trigger_id),
-                _cron_from_hhmm(window_note['deadline']),
-                _trigger_prompt(trigger_id, profile, kind='deadline'), deliver)
-            created.append('deadline job')
-
         message = {
             'schema': 2,
             'trigger_id': trigger_id,
@@ -739,11 +716,9 @@ def approve(request_id, deliver=None):
             message['followup'] = {
                 'tool': 'reschedule_trigger',
                 'hint': ("To ask again inside the window, call reschedule_trigger with job_id '{0}' "
-                         "and in='{1}'. Past the deadline it refuses and you deliver one-way."
-                         .format(trigger_id, window_note.get('retry_every') or '30m')),
+                         "and in='{1}'.".format(trigger_id, window_note.get('retry_every') or '30m')),
                 'answer': "read_bot_chat shows what the user answered in this profile's Bot Chat.",
-                'done': ('mark_trigger_done records that today\'s goal was met, so the deadline run '
-                         'stays quiet.'),
+                'done': 'mark_trigger_done records that the goal was met.',
             }
         file_path = message_path(profile, trigger_id)
         _write_json(file_path, message)
@@ -831,7 +806,7 @@ def _window_state(entry, now=None):
     now = now or _local_now()
     window = entry.get('window') or {}
     state = {'block': window.get('window') or 'at', 'now': now.isoformat(timespec='seconds')}
-    for name in ('at', 'start', 'deadline', 'retry_every', 'fallback'):
+    for name in ('at', 'start', 'deadline', 'retry_every'):
         if window.get(name):
             state[name] = window[name]
     deadline_at = None
@@ -921,13 +896,10 @@ def reschedule_trigger(profile, job_id, in_=None, at=None):
 
     now = _local_now()
     state = _window_state(entry, now)
-    fallback = window.get('fallback') or 'one_way'
     if state.get('open') is False:
         return {
             'allowed': False,
             'reason': 'the window is closed: it ended at {}'.format(state.get('deadline_at')),
-            'fallback': fallback,
-            'hint': 'deliver the report now, one-way, without asking',
         }
 
     if in_ and at:
@@ -953,8 +925,6 @@ def reschedule_trigger(profile, job_id, in_=None, at=None):
             'allowed': False,
             'reason': 'a run at {} would be past the deadline ({})'.format(
                 target.isoformat(timespec='seconds'), deadline),
-            'fallback': fallback,
-            'hint': 'deliver the report now, one-way, without asking',
         }
 
     triggers = _register()
@@ -966,7 +936,7 @@ def reschedule_trigger(profile, job_id, in_=None, at=None):
     followup = toolbox.create_cron_job(
         profile, 'AimAssist · trigger {} · follow-up'.format(trigger_id),
         target.isoformat(timespec='seconds'),
-        prompt=_trigger_prompt(trigger_id, profile, kind='followup'),
+        prompt=_trigger_prompt(trigger_id, profile),
         deliver=entry.get('delivery') or None, catch_up=True)
     followup_id = str(followup.get('id') or '')
     if not followup_id:
@@ -986,7 +956,7 @@ def reschedule_trigger(profile, job_id, in_=None, at=None):
 
 
 def mark_trigger_done(profile, job_id, note=None):
-    """Record that today's goal was met, so the deadline run of the same day stays quiet."""
+    """Record that the goal was met today."""
     profile = toolbox._text(profile, 'the profile')
     trigger_id = _safe_id(job_id, 'the trigger id')
     _entry(profile, trigger_id)

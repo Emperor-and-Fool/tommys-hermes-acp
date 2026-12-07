@@ -100,7 +100,7 @@ def _request_trigger_schema():
                                          'description': rule.get('description', '')}
     properties['when'] = {'type': 'object', 'properties': when_properties,
                           'required': ['window'],
-                          'description': 'The window the trigger lives in (start/deadline/retry/fallback).'}
+                          'description': 'The window the trigger lives in (start/deadline/retry_every).'}
     return {
         'type': 'object',
         'properties': properties,
@@ -265,8 +265,8 @@ TOOLS = [
             'Ask for ONE follow-up run of a trigger, inside the window that was approved with it. Use '
             'it when you asked the user something and they have not answered yet, or when the goal is '
             'not reached. The window and its deadline were approved already, so this needs no new '
-            'approval — but the code refuses anything past the deadline, and then you deliver one-way '
-            'instead. Give in= (a duration like "20m") or at= ("HH:MM" or an ISO timestamp).'
+            'approval; the code refuses anything past the deadline. What to do at that deadline is in '
+            'the approved message. Give in= (a duration like "20m") or at= ("HH:MM" or an ISO stamp).'
         ),
         'inputSchema': {
             'type': 'object',
@@ -282,8 +282,7 @@ TOOLS = [
     {
         'name': 'mark_trigger_done',
         'description': (
-            'Record that today\'s goal was met for a trigger, so its deadline run stays quiet instead '
-            'of repeating a briefing you already gave. Call it once, after you delivered.'
+            'Record that today\'s goal was met for a trigger. Call it once, after you delivered.'
         ),
         'inputSchema': {
             'type': 'object',
