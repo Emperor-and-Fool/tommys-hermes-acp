@@ -217,8 +217,11 @@ request's arguments. Today one type: `reminder` (`task`, `goal`, `schedule`, opt
 
 The `<uuid>` is the extension's folder id for a profile: `<app>/profiles.json` maps
 `agentName` → `sessionProfileId` (`<app>` = `~/.local/share/emperorandfool.tommys-hermes-acp`,
-overridable with `AIMASSIST_APP_DIR`). The message sits beside `notes/` in `profiles/<uuid>/triggers/`,
-never inside `notes/` (that folder is mirrored to Obsidian).
+overridable with `AIMASSIST_APP_DIR`). That is the editor's own per-profile folder — the same one
+holding `notes/` and the window's session tree — so the message sits beside `notes/` in
+`profiles/<uuid>/triggers/`, never inside `notes/` (that folder is mirrored to Obsidian). The file is
+readable and writable by the agent like any other file of its profile; that it *can* be edited is
+exactly what the outside register is there to catch.
 
 Hashes are taken over canonical JSON (sorted keys, no incidental whitespace), so reformatting the
 file still verifies and any content change does not.
