@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""AimAssist CLI: the command-line door onto toolbox.py, one JSON object per call.
+
+Cron jobs with `--no-agent` call this; so can a shell. It adds nothing but argument parsing and the
+envelope — every step lives in toolbox.py, so the agent-facing MCP door (later) runs the same code.
+
+  cli.py create-project --profile iris --name "Weeklies Planned 2026" --folder <path>
+  cli.py create-session --profile iris --title "Week 49 actions" --cwd <path>
+  cli.py find-sessions  --profile iris --title "Week 49 actions"
+  cli.py find-sessions  --profile iris --project "Weeklies Planned 2026"
+
+Answers, on stdout, always one object:
+
+  {"ok": true,  "function": "create-session", "result": {...}}
+  {"ok": false, "function": "create-session", "error": "one sentence"}
+
+Exit code 0 for a result, 1 for a failure (the error is in the JSON, not only on stderr), 2 for a
+usage error from argparse. Standard library only; runs under any python3 on PATH.
+"""
+
+import argparse
+import json
+import sys
+
+# The folder ships as it lies (and S3 copies it into a profile verbatim), so the import below must
+# not leave a __pycache__ beside it.
+sys.dont_write_bytecode = True
+
+import toolbox
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog='aimassist-cli',
+        description='Create and find the Hermes project and session a PA works in.',
+    )
+    commands = parser.add_subparsers(dest='function', required=True)
+
+    project = commands.add_parser('create-project', help='a Hermes project with a folder')
+    project.add_argument('--profile', required=True, help="the agent's profile, e.g. iris")
+    project.add_argument('--name', required=True, help='the project name, e.g. "Weeklies Planned 2026"')
+    project.add_argument('--folder', required=True,
+                         help='primary folder; created when missing, e.g. <root>/iris/2026WEPLA')
+
+    session = commands.add_parser('create-session', help='a titled session that lives in a folder')
+    session.add_argument('--profile', required=True, help="the agent's profile, e.g. iris")
+    session.add_argument('--title', required=True, help='the exact title, e.g. "Week 49 actions"')
+    session.add_argument('--cwd', required=True,
+                         help="the session's folder; a project owning it files the session under itself")
+
+    find = commands.add_parser('find-sessions', help='sessions by exact title and/or project')
+    find.add_argument('--profile', required=True, help="the agent's profile, e.g. iris")
+    find.add_argument('--title', help='exact title to match')
+    find.add_argument('--project', help='project name, slug or id; matches sessions whose cwd is inside it')
+
+    return parser
+
+
+def main(argv):
+    args = build_parser().parse_args(argv)
+    try:
+        if args.function == 'create-project':
+            result = toolbox.create_project(args.profile, args.name, args.folder)
+        elif args.function == 'create-session':
+            result = toolbox.create_session(args.profile, args.title, args.cwd)
+        else:
+            result = toolbox.find_sessions(args.profile, title=args.title, project=args.project)
+    except toolbox.ToolboxError as exc:
+        json.dump({'ok': False, 'function': args.function, 'error': str(exc)}, sys.stdout)
+        sys.stdout.write('\n')
+        return 1
+    except Exception as exc:  # anything unexpected still leaves one JSON object behind
+        json.dump({'ok': False, 'function': args.function,
+                   'error': '{}: {}'.format(type(exc).__name__, exc)}, sys.stdout)
+        sys.stdout.write('\n')
+        return 1
+    json.dump({'ok': True, 'function': args.function, 'result': result}, sys.stdout)
+    sys.stdout.write('\n')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

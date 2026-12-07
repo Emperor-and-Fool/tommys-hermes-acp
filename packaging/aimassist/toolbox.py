@@ -1,0 +1,357 @@
+#!/usr/bin/env python3
+"""AimAssist toolbox: the three pro-active steps, as code a PA may call and a cron job may run.
+
+A PA (Iris, Kitt, …) needs three things it must never improvise: a Hermes project with a folder,
+a named session that really lives in that folder, and a way to find either again. Each function
+takes the profile name, so one library serves every PA.
+
+How each one gets where it promises to be:
+
+* **Projects** live in the profile's own `projects.db`. `hermes project create` writes that file
+  directly (no gateway, no GUI), and the extension and the Desktop both re-read it, so a project
+  made here appears on both sides without further notice.
+* **Sessions** live in the profile's `state.db`. The CLI route `chat -c <title> --create-if-missing`
+  deliberately leaves the row's `cwd` empty (`gateway_session_store.create_titled_session` sends
+  `row_cwd: ""`), and a session with no cwd falls into "Home" instead of the project owning its
+  folder. ACP's `session/new` sends the cwd and no `row_cwd`, and
+  `persistence/sqlite/authority/_local.py::_row_cwd` stores exactly that cwd on the row — the same
+  route the editor's panes use. So: create over ACP, title with `hermes sessions rename` (which also
+  marks the title as the user's, so auto-titling will not overwrite it), and send no turn.
+* **Finding** is a read-only look in both databases. Nothing here writes a row it did not create.
+
+Standard library only, and Python 3 on the distro is enough: everything Hermes-side runs through
+the `hermes` launcher, so Hermes' own interpreter and modules are what execute.
+"""
+
+import contextlib
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+
+# The agent's own name in the ACP handshake; it appears in Hermes' log beside the session.
+CLIENT_NAME = 'aimassist-toolbox'
+CLIENT_VERSION = '1'
+# ACP protocol version this client speaks. Hermes answers with its own version and accepts ours.
+ACP_PROTOCOL_VERSION = 1
+# Creating a session means starting a real Hermes process; a cold start on a loaded machine is slow.
+SESSION_TIMEOUT_SECONDS = 120.0
+# Anything that only reads or writes a row: seconds are plenty, and a hung call must not hang a job.
+COMMAND_TIMEOUT_SECONDS = 60.0
+
+
+class ToolboxError(Exception):
+    """What a caller gets instead of a traceback: one sentence, and what to do about it."""
+
+
+def hermes_bin():
+    """The launcher to call: `HERMES_BIN` wins, then PATH. Everything Hermes-side goes through it."""
+    override = os.environ.get('HERMES_BIN', '').strip()
+    if override:
+        return override
+    found = shutil.which('hermes')
+    if not found:
+        raise ToolboxError('hermes launcher not found on PATH; set HERMES_BIN to it')
+    return found
+
+
+def hermes(args, profile, timeout=COMMAND_TIMEOUT_SECONDS):
+    """Run one Hermes command against `profile` and return its output; stderr rides in the error."""
+    argv = [hermes_bin(), '-p', profile] + list(args)
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise ToolboxError('hermes {} timed out after {:g}s'.format(' '.join(args), timeout))
+    if done.returncode != 0:
+        detail = (done.stderr or done.stdout or '').strip().splitlines()
+        tail = ' / '.join(detail[-3:]) if detail else 'no output'
+        raise ToolboxError('hermes {} failed ({}): {}'.format(' '.join(args), done.returncode, tail))
+    return done.stdout
+
+
+def profile_home(profile, _cache={}):
+    """The profile's own folder, asked of Hermes rather than guessed.
+
+    `hermes -p <profile> config path` prints the config it would read; its folder is the home every
+    database these functions touch lives in. Only cached for the life of one CLI call.
+    """
+    if profile in _cache:
+        return _cache[profile]
+    printed = hermes(['config', 'path'], profile).strip()
+    if not printed:
+        raise ToolboxError('hermes printed no config path for profile {!r}'.format(profile))
+    home = os.path.dirname(os.path.abspath(os.path.expanduser(printed)))
+    if not os.path.isdir(home):
+        raise ToolboxError('profile {!r} has no folder at {}'.format(profile, home))
+    _cache[profile] = home
+    return home
+
+
+def _read_only(path):
+    """Open an existing database for reading only: a lookup must never create or change a file."""
+    if not os.path.isfile(path):
+        raise ToolboxError('no database at {} (has that profile ever run?)'.format(path))
+    uri = 'file:{}?mode=ro'.format(urllib.parse.quote(path))
+    conn = sqlite3.connect(uri, uri=True, timeout=10.0)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _norm(path):
+    """A folder as it compares: absolute, expanded, no trailing separator."""
+    return os.path.normpath(os.path.abspath(os.path.expanduser(str(path).strip())))
+
+
+def _under(path, folder):
+    """Whether `path` is `folder` or inside it — the rule a session's cwd is filed by."""
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def _project_row(conn, wanted):
+    """The project named by a name, slug or id; the first match in that order."""
+    wanted = str(wanted).strip()
+    for column in ('name', 'slug', 'id'):
+        row = conn.execute(
+            'SELECT id, slug, name, primary_path FROM projects WHERE {} = ?'.format(column), (wanted,)
+        ).fetchone()
+        if row is not None:
+            return row
+    return None
+
+
+def _project_folders(conn, project_id):
+    return [row['path'] for row in conn.execute(
+        'SELECT path FROM project_folders WHERE project_id = ? ORDER BY is_primary DESC, added_at ASC',
+        (project_id,))]
+
+
+def _project_payload(conn, row, created):
+    folders = _project_folders(conn, row['id'])
+    return {
+        'id': row['id'],
+        'slug': row['slug'],
+        'name': row['name'],
+        'primary': row['primary_path'],
+        'folders': folders,
+        'created': created,
+    }
+
+
+def create_project(profile, name, folder):
+    """A Hermes project called `name` with `folder` as its primary folder.
+
+    The folder is created when it is missing (the CLI accepts a path that does not exist, and a
+    project pointing at nothing helps nobody). A project that already carries the name is returned
+    as it stands: a second `hermes project create` under the same name is allowed and would leave
+    two projects with one name.
+    """
+    name = ' '.join(str(name or '').split())
+    if not name:
+        raise ToolboxError('a project needs a name')
+    folder = _norm(folder)
+    if not folder or folder == os.sep:
+        raise ToolboxError('a project needs a real folder, not {!r}'.format(folder))
+
+    db = os.path.join(profile_home(profile), 'projects.db')
+    if os.path.isfile(db):
+        with contextlib.closing(_read_only(db)) as conn:
+            existing = conn.execute(
+                'SELECT id, slug, name, primary_path FROM projects WHERE name = ? AND archived = 0',
+                (name,)).fetchone()
+            if existing is not None:
+                return _project_payload(conn, existing, created=False)
+
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except OSError as exc:
+        raise ToolboxError('cannot create folder {}: {}'.format(folder, exc))
+
+    hermes(['project', 'create', name, folder, '--primary', folder], profile)
+
+    with contextlib.closing(_read_only(db)) as conn:
+        row = conn.execute(
+            'SELECT id, slug, name, primary_path FROM projects WHERE name = ? AND archived = 0 '
+            'ORDER BY created_at DESC LIMIT 1', (name,)).fetchone()
+        if row is None:
+            raise ToolboxError('hermes project create said it worked but no project named {!r} is in {}'
+                               .format(name, db))
+        return _project_payload(conn, row, created=True)
+
+
+def _acp_new_session(profile, cwd):
+    """One ACP `session/new` against the profile, and the session id it answers with.
+
+    The handshake is the same one the editor's panes make: initialize, then session/new with the
+    folder as `cwd` and no MCP servers. Nothing is prompted, so no turn is spent; the agent's
+    process is terminated the moment the new id arrives and the row stays.
+    """
+    argv = [hermes_bin(), 'acp', '--profile', profile]
+    log = tempfile.TemporaryFile(mode='w+b')
+    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, cwd=cwd)
+    stdin, stdout = proc.stdin, proc.stdout
+    if stdin is None or stdout is None:  # PIPE above, so never; keeps the typing honest
+        proc.kill()
+        log.close()
+        raise ToolboxError('could not open the ACP pipes')
+    deadline = time.monotonic() + SESSION_TIMEOUT_SECONDS
+    next_id = [0]
+
+    def send(method, params, answer_id=None):
+        if answer_id is None:
+            next_id[0] += 1
+            answer_id = next_id[0]
+        message = {'jsonrpc': '2.0', 'id': answer_id, 'method': method, 'params': params}
+        stdin.write((json.dumps(message) + '\n').encode('utf-8'))
+        stdin.flush()
+        return answer_id
+
+    def wait_for(answer_id):
+        while True:
+            if time.monotonic() > deadline:
+                raise ToolboxError('no answer to {!r} within {:g}s'.format(
+                    'ACP request {}'.format(answer_id), SESSION_TIMEOUT_SECONDS))
+            line = stdout.readline()
+            if not line:
+                raise ToolboxError('hermes acp closed its output before answering')
+            text = line.decode('utf-8', 'replace').strip()
+            if not text:
+                continue
+            try:
+                message = json.loads(text)
+            except ValueError:
+                continue  # a bare log line on stdout is not part of the protocol
+            if message.get('id') == answer_id and ('result' in message or 'error' in message):
+                if 'error' in message:
+                    error = message['error']
+                    detail = error.get('data') or error.get('message') or 'unknown error'
+                    raise ToolboxError('hermes acp refused: {}'.format(detail))
+                return message['result']
+            if 'method' in message and 'id' in message:
+                # The agent asking us something mid-handshake (a permission, say): answer empty.
+                reply = {'jsonrpc': '2.0', 'id': message['id'], 'result': {}}
+                proc.stdin.write((json.dumps(reply) + '\n').encode('utf-8'))
+                proc.stdin.flush()
+
+    try:
+        init = send('initialize', {
+            'protocolVersion': ACP_PROTOCOL_VERSION,
+            'clientCapabilities': {},
+            'clientInfo': {'name': CLIENT_NAME, 'version': CLIENT_VERSION},
+        })
+        wait_for(init)
+        created = send('session/new', {'cwd': cwd, 'mcpServers': []})
+        answer = wait_for(created)
+        session_id = answer.get('sessionId')
+        if not isinstance(session_id, str) or not session_id:
+            raise ToolboxError('session/new answered without a session id: {}'.format(
+                json.dumps(answer)[:200]))
+        return session_id, None
+    except ToolboxError as exc:
+        log.seek(0)
+        tail = log.read().decode('utf-8', 'replace').strip().splitlines()[-3:]
+        return None, '{} ({})'.format(exc, ' / '.join(tail)) if tail else str(exc)
+    finally:
+        try:
+            proc.terminate()
+            proc.wait(timeout=10)
+        except Exception:
+            proc.kill()
+        log.close()
+
+
+def _sessions_by_title(profile, title):
+    """Every session whose title is exactly `title`, newest first."""
+    db = os.path.join(profile_home(profile), 'state.db')
+    with contextlib.closing(_read_only(db)) as conn:
+        rows = conn.execute(
+            "SELECT id, title, cwd FROM sessions WHERE title IS NOT NULL AND TRIM(title) != '' "
+            "ORDER BY COALESCE(last_activity_at, started_at) DESC").fetchall()
+    wanted = ' '.join(str(title).split())
+    return [dict(row) for row in rows if ' '.join(str(row['title']).split()) == wanted]
+
+
+def create_session(profile, title, cwd):
+    """A named session whose working folder is `cwd`, so Hermes files it under the project there.
+
+    The row is created by Hermes over ACP with the folder as its cwd (see the module docstring for
+    why the CLI's `--create-if-missing` is not used), then renamed to `title`, which also marks the
+    title as the user's own so auto-titling leaves it alone. No message is sent. A session that
+    already carries the title is returned untouched.
+    """
+    title = ' '.join(str(title or '').split())
+    if not title:
+        raise ToolboxError('a session needs a title')
+    cwd = _norm(cwd)
+    if not cwd or cwd == os.sep:
+        raise ToolboxError('a session needs a real folder, not {!r}'.format(cwd))
+
+    existing = _sessions_by_title(profile, title)
+    if existing:
+        found = existing[0]
+        found['created'] = False
+        return found
+
+    try:
+        os.makedirs(cwd, exist_ok=True)
+    except OSError as exc:
+        raise ToolboxError('cannot create folder {}: {}'.format(cwd, exc))
+
+    session_id, failure = _acp_new_session(profile, cwd)
+    if session_id is None:
+        raise ToolboxError('could not create session {!r}: {}'.format(title, failure))
+
+    hermes(['sessions', 'rename', session_id, title], profile)
+    return {'id': session_id, 'title': title, 'cwd': cwd, 'created': True}
+
+
+def find_sessions(profile, title=None, project=None):
+    """Sessions by exact title and/or by the project owning their cwd; newest first.
+
+    One filter is required: the whole list of a used profile is thousands of rows and answers
+    nothing. `project` takes a project name, slug or id, and matches a session whose cwd is inside
+    any of that project's folders.
+    """
+    title = ' '.join(str(title).split()) if title is not None else None
+    project = str(project).strip() if project is not None else None
+    if not title and not project:
+        raise ToolboxError('give a title, a project, or both')
+
+    db = os.path.join(profile_home(profile), 'state.db')
+    folders = None
+    if project:
+        projects_db = os.path.join(profile_home(profile), 'projects.db')
+        with contextlib.closing(_read_only(projects_db)) as conn:
+            row = _project_row(conn, project)
+            if row is None:
+                raise ToolboxError('no project called {!r} in {}'.format(project, projects_db))
+            folders = [_norm(path) for path in _project_folders(conn, row['id']) if path]
+        if not folders:
+            raise ToolboxError('project {!r} has no folders to match a session against'.format(project))
+
+    with contextlib.closing(_read_only(db)) as conn:
+        rows = conn.execute(
+            "SELECT id, title, cwd, source FROM sessions WHERE title IS NOT NULL AND TRIM(title) != '' "
+            "ORDER BY COALESCE(last_activity_at, started_at) DESC").fetchall()
+
+    found = []
+    for row in rows:
+        session = dict(row)
+        if title and ' '.join(str(session['title']).split()) != title:
+            continue
+        if folders is not None:
+            session_cwd = str(session.get('cwd') or '').strip()
+            if not session_cwd:
+                continue
+            session_cwd = _norm(session_cwd)
+            if not any(_under(session_cwd, folder) for folder in folders):
+                continue
+        found.append(session)
+    return found
+
+
+__all__ = ['ToolboxError', 'create_project', 'create_session', 'find_sessions', 'profile_home']
