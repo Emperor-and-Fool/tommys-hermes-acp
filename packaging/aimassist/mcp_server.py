@@ -58,6 +58,17 @@ def _request_trigger_schema():
             'description': ('Free text the run is told, e.g. "look ahead in the agenda in case I need '
                             'to prepare something". Optional; keep goal a testable success condition.'),
         },
+        'delivery': {
+            'type': 'string',
+            'enum': sorted({choice for choices in triggers.DELIVERY_CHOICES.values()
+                            for choice in choices}),
+            'description': (
+                'How the trigger is handed over. Per type: reminder -> one_way | desktop_voice; '
+                'briefing -> briefing | desktop_voice | one_way. Omit for the type\'s own default. '
+                "desktop_voice means you speak a short opening, open this week's session, write your "
+                'message there and hand over the microphone; the approved message carries the steps.'
+            ),
+        },
         'deliver': {
             'type': 'string',
             'description': ("Where the run's answer goes (bot-chat:<profile>, local, …). Omit it if "

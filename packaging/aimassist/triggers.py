@@ -436,6 +436,8 @@ def catalogue():
         'reports': REPORTS,
         'deliveries': DELIVERIES,
         'whens': WHENS,
+        'delivery_choices': DELIVERY_CHOICES,
+        'delivery_default': DELIVERY_DEFAULT,
         'intake': INTAKE,
         'approval': ('The user approves from a shell: cli.py pending, then cli.py approve '
                      '<request-id>. You cannot approve; request_trigger only stores the request.'),
