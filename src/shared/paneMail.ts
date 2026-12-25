@@ -35,11 +35,12 @@ export interface PaneMailEnvelope {
     writtenAt: number;
     /**
      * Who forwarded it: a pane, not a person. The profile and host name the forwarding side;
-     * `forwarderRole` says which pane acted. Nothing here identifies who wrote the text.
+     * `forwarderRole` says which pane acted, or `external` when a party outside the editor wrote
+     * straight into the log (there is no pane behind those, and the card says so).
      */
     forwarderProfile: string;
     forwarderHost: string;
-    forwarderRole?: 'primary' | 'secondant';
+    forwarderRole?: 'primary' | 'secondant' | 'external';
     /** Who it is for. A reader ignores everything else. */
     toProfile: string;
     /** The forwarded message, verbatim. */
@@ -109,7 +110,9 @@ export function parseEnvelope(line: string): PaneMailEnvelope | null {
             ? value.forwarderHost
             : typeof value.fromHost === 'string' ? value.fromHost : undefined;
         const rawRole = value.forwarderRole ?? value.senderRole;
-        const forwarderRole = rawRole === 'primary' || rawRole === 'secondant' ? rawRole : undefined;
+        const forwarderRole = rawRole === 'primary' || rawRole === 'secondant' || rawRole === 'external'
+            ? rawRole
+            : undefined;
         if (
             typeof value.id !== 'string' ||
             typeof forwarderProfile !== 'string' ||

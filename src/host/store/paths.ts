@@ -38,6 +38,16 @@ export function notesMirrorPathFor(historyDir: string): string {
     return path.join(historyDir, 'notes-mirror.json');
 }
 
+/**
+ * The SOUL links' record: where the user put that folder.
+ *
+ * Beside the mirror's record and for the same reason: one folder for the whole home, one file of
+ * ours, at the data home's root rather than inside a profile.
+ */
+export function soulsPathFor(historyDir: string): string {
+    return path.join(historyDir, 'souls.json');
+}
+
 /** The tabs of one profile. */
 export function sessionsPathFor(historyDir: string, sessionProfileId: string): string {
     return path.join(profileDir(historyDir, sessionProfileId), 'sessions.json');

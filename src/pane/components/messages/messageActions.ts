@@ -17,6 +17,15 @@ const FORWARD_ICON_SVG = '<svg viewBox="0 0 16 16" xmlns="http://www.w3.org/2000
 /** The other pane's profile, as last heard from the host. Empty when it is not running. */
 let otherPaneProfile = '';
 
+/** The parties with an inbox here, as last heard from the host: the menu's external entries. */
+let mailParties: string[] = [];
+
+/** One thing the forward menu offers: what it reads, and the party it names (none = the pane). */
+interface ForwardTarget {
+    label: string;
+    to?: string;
+}
+
 /**
  * The copy → copied → reset button. The message bar and a code block's own actions want the same
  * behaviour under different class names, so the choreography lives here once.
@@ -57,6 +66,9 @@ export function attachMessageActions(group: Element, inner: Element) {
     });
     actions.appendChild(copyBtn);
 
+    const forwardWrap = document.createElement('div');
+    forwardWrap.className = 'forward-dropdown insert-dropdown';
+
     const forwardBtn = document.createElement('button');
     forwardBtn.type = 'button';
     forwardBtn.className = 'forward-btn action-btn';
@@ -66,27 +78,23 @@ export function attachMessageActions(group: Element, inner: Element) {
         e.stopPropagation();
         const text = getGroupMarkdownText(group).trim();
         if (!text) return;
-        // In the read-only viewer the host owns the transcript, so the click names the message by
-        // index and the host attaches the session ref itself — the same card, envelope included,
-        // as forwarding from the live conversation.
-        if (document.body.classList.contains('is-viewer') && state.viewerSessionId) {
-            const index = Number(group.dataset && group.dataset.sessionIndex);
-            if (Number.isInteger(index) && index >= 0) {
-                post({ type: 'historyForwarded', sessionId: state.viewerSessionId, indices: [index] });
-                return;
-            }
+        const targets = forwardTargets();
+        if (!targets.length) {
+            // Nothing to offer: send anyway, and let the host say why it went nowhere.
+            sendForward(text, group);
+            return;
         }
-        post({
-            type: 'forwardMessage',
-            // The click names the message: its index in the transcript the host holds.
-            text,
-            sourceMessageId: group.dataset && group.dataset.messageId ? group.dataset.messageId : undefined,
-            // A session-memory card forwards its ref: the other pane draws the envelope from it
-            // instead of reading a description of itself.
-            history: group._historyRef || undefined
+        // One target is still a menu: the click asks where it goes, and the answer is that click.
+        showForwardMenu(forwardWrap, targets, function(to) {
+            sendForward(text, group, to);
         });
     });
-    actions.appendChild(forwardBtn);
+
+    const forwardMenu = document.createElement('div');
+    forwardMenu.className = 'insert-dropdown-menu forward-menu';
+    forwardWrap.appendChild(forwardBtn);
+    forwardWrap.appendChild(forwardMenu);
+    actions.appendChild(forwardWrap);
 
     const selectBtn = document.createElement('button');
     selectBtn.type = 'button';
@@ -102,21 +110,91 @@ export function attachMessageActions(group: Element, inner: Element) {
     inner.appendChild(actions);
 }
 
-/** Set by the router when the other pane appears or goes away. */
-export function applyOtherPaneProfile(profile: string, live: boolean): void {
+/** Set by the router when the other pane appears or goes away, and when a party's inbox appears. */
+export function applyOtherPaneProfile(profile: string, live: boolean, parties?: string[]): void {
     otherPaneProfile = live ? profile : '';
     document.body.dataset.otherPaneLive = live ? 'true' : 'false';
+    if (Array.isArray(parties)) {
+        mailParties = parties.filter(function(name) {
+            return typeof name === 'string' && !!name;
+        });
+    }
+    // A party's inbox is a target too: the button has to be there for it with no pane open.
+    document.body.dataset.mailParties = mailParties.length ? 'true' : 'false';
     const title = forwardTitle();
     document.querySelectorAll('.message-actions .forward-btn').forEach(function(btn) {
         (btn as HTMLElement).title = title;
     });
 }
 
+/** What a click on Forward can choose between, as the host last said. */
+function forwardTargets(): ForwardTarget[] {
+    const targets: ForwardTarget[] = [];
+    if (otherPaneProfile) {
+        targets.push({
+            label: (locale.forwardToOtherPane || 'Forward to {0}').replace('{0}', otherPaneProfile),
+        });
+    }
+    for (const party of mailParties) {
+        targets.push({
+            label: (locale.forwardToExternal || '{0} (external)').replace('{0}', party),
+            to: party,
+        });
+    }
+    return targets;
+}
+
+/** Fill and open the menu: the list is rebuilt on every click, so it cannot be stale. */
+function showForwardMenu(dropdown: HTMLElement, targets: ForwardTarget[], send: (to?: string) => void): void {
+    const menu = dropdown.querySelector('.insert-dropdown-menu');
+    if (!menu) return;
+    menu.textContent = '';
+    for (const target of targets) {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.textContent = target.label;
+        item.addEventListener('click', function(e) {
+            e.stopPropagation();
+            send(target.to);
+        });
+        menu.appendChild(item);
+    }
+    closeInsertDropdowns();
+    dropdown.classList.add('is-open');
+}
+
+/**
+ * The click's answer, sent once a target is chosen.
+ *
+ * In the read-only viewer the host owns the transcript, so the message is named by its index and
+ * the host attaches the session ref itself — the same card, envelope included, as forwarding from
+ * the live conversation.
+ */
+function sendForward(text: string, group: Element, to?: string): void {
+    if (document.body.classList.contains('is-viewer') && state.viewerSessionId) {
+        const index = Number(group.dataset && group.dataset.sessionIndex);
+        if (Number.isInteger(index) && index >= 0) {
+            post({ type: 'historyForwarded', sessionId: state.viewerSessionId, indices: [index], to });
+            return;
+        }
+    }
+    post({
+        type: 'forwardMessage',
+        // The click names the message: its index in the transcript the host holds.
+        text,
+        sourceMessageId: group.dataset && group.dataset.messageId ? group.dataset.messageId : undefined,
+        // A session-memory card forwards its ref: the other pane draws the envelope from it
+        // instead of reading a description of itself.
+        history: group._historyRef || undefined,
+        to,
+    });
+}
+
 function forwardTitle(): string {
-    if (!otherPaneProfile) {
+    if (!otherPaneProfile && !mailParties.length) {
         return locale.otherPaneNotLive;
     }
-    return (locale.forwardToOtherPane || 'Forward to {0}').replace('{0}', otherPaneProfile);
+    return (locale.forwardMenu || 'Forward to') + ' ▸';
 }
 
 function appendToInput(text: string) {

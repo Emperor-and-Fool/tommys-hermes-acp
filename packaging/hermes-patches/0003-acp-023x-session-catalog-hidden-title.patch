@@ -1,44 +1,80 @@
 diff --git a/acp_adapter/catalog.py b/acp_adapter/catalog.py
-index b621110f1a..0156d092bb 100644
+index b621110..1cf5b9b 100644
 --- a/acp_adapter/catalog.py
 +++ b/acp_adapter/catalog.py
-@@ -12,7 +12,12 @@ def _store_scope(home):
+@@ -12,7 +12,27 @@ def _store_scope(home):
      return profile_scope(home=Path(home))
  
  
 -def read_catalog_rows(home):
-+def read_catalog_rows(home, include_hidden=False):
-+    """Every ACP row of this profile's store, keyed by id.
++# Turn-internal rows that are not conversations: a oneshot run answers one question and ends, a
++# cron turn fires on a schedule. Neither earns a tab in the editor, and Hermes' own listing drops
++# them too (``INTERNAL_LISTING_SOURCES``).
++_CATALOG_EXCLUDED_SOURCES = ("oneshot", "cron")
 +
-+    ``include_hidden`` lifts the listing's own exclusion (``SessionQuery.include_hidden``). Hidden
-+    rows still carry ``hidden`` as a cell, so a caller can tell them apart from the rest.
++# The editor's own threads: what ``session/list`` has always meant.
++_ACP_SURFACES = ("acp",)
++# What the side panel reads: the same, plus the conversations Hermes Desktop began, so a chat is
++# in the panel whichever surface it started on (E&F). ``session/list`` keeps the narrower read.
++_PANEL_SURFACES = ("acp", "desktop")
++
++
++def _read_catalog_rows(home, include_hidden, surfaces, fallback_sources):
++    """Rows of this profile's store for the creating *surfaces*, keyed by id.
++
++    ``surfaces`` are the creating surfaces whose chats belong in the read; ``fallback_sources`` is
++    the live source filter used when the store has no ``created_source`` column to expand. Rows the
++    turn ran in rather than the user's conversation — ``oneshot``, ``cron`` — stay out either way.
++    ``include_hidden`` lifts the listing's own exclusion (``SessionQuery.include_hidden``); hidden
++    rows still carry ``hidden`` as a cell, so a caller can tell them apart.
 +    """
      scope = _store_scope(home)
      if not store_exists(scope):
          return {}
-@@ -22,8 +27,12 @@ def read_catalog_rows(home):
+@@ -21,14 +41,31 @@ def read_catalog_rows(home):
+     # The owner stores an editor thread as ``local`` with ``created_source='acp'``; the surface
      # labels match both in SQL, before the LIMIT.
      with open_persistence_reader(scope.profile_dir) as persistence:
-         expanded = SurfaceLabelReader(persistence)._expand(["acp"])
+-        expanded = SurfaceLabelReader(persistence)._expand(["acp"])
 -        query = (SessionQuery(sources=("acp",)) if expanded is None
 -                 else SessionQuery(sources=tuple(expanded[0]), local_created_sources=tuple(expanded[1])))
++        expanded = SurfaceLabelReader(persistence)._expand(list(surfaces))
 +        if expanded is None:
-+            query = SessionQuery(sources=("acp",), include_hidden=include_hidden)
++            query = SessionQuery(sources=tuple(fallback_sources),
++                                 exclude_sources=_CATALOG_EXCLUDED_SOURCES,
++                                 include_hidden=include_hidden)
 +        else:
 +            query = SessionQuery(sources=tuple(expanded[0]),
 +                                 local_created_sources=tuple(expanded[1]),
++                                 exclude_sources=_CATALOG_EXCLUDED_SOURCES,
 +                                 include_hidden=include_hidden)
          entries = persistence.sessions.list_sessions(query, SessionWindow(limit=1000))
          rows = [entry.as_list_row() for entry in entries]
          return {str(row["id"]): dict(row) for row in rows}
-@@ -80,3 +89,39 @@ def catalog_sessions(home, cwd=None):
+ 
+ 
++def read_catalog_rows(home, include_hidden=False):
++    """The editor's own threads, keyed by id — exactly the rows ``session/list`` projects."""
++    return _read_catalog_rows(home, include_hidden, _ACP_SURFACES, ("acp",))
++
++
++def read_panel_rows(home, include_hidden=False):
++    """The side panel's read: the editor's threads and the chats Hermes Desktop began."""
++    return _read_catalog_rows(home, include_hidden, _PANEL_SURFACES, ("acp", "local"))
++
++
+ def _local_owners(persistence):
+     """Physical id -> retained logical owner, from each private local creation receipt's lineage.
+     A canonical reset or compression advances the receipt's physical target but keeps policy/FIFO
+@@ -80,3 +117,40 @@ def catalog_sessions(home, cwd=None):
          if held is None or _updated_at_sort_key(info.get("updated_at")) > _updated_at_sort_key(held.get("updated_at")):
              results[sid] = info
      return sorted(results.values(), key=lambda row: _updated_at_sort_key(row.get("updated_at")), reverse=True)
 +
 +
 +def catalog_with_hidden(home, cwd=None):
-+    """The side panel's catalog: every ACP session, hidden ones included, with the `hidden` flag.
++    """The side panel's catalog: every conversation it may show, hidden ones included, with the
++    `hidden` flag — the editor's threads and the chats Hermes Desktop began.
 +
 +    ``catalog_sessions`` is the view ``session/list`` projects and keeps the listing's rule — hidden
 +    and archived rows are not in it. A side panel's tabs are the inverse projection (a tab is an
@@ -51,7 +87,7 @@ index b621110f1a..0156d092bb 100644
 +    normalized = _normalize_cwd_for_compare(cwd) if cwd else None
 +    owners = read_local_owners(home)
 +    results = {}
-+    for sid, row in read_catalog_rows(home, include_hidden=True).items():
++    for sid, row in read_panel_rows(home, include_hidden=True).items():
 +        sid = row.get("_lineage_root_id") or sid
 +        sid = owners.get(sid, sid)
 +        count = int(row.get("message_count") or 0)
@@ -72,7 +108,7 @@ index b621110f1a..0156d092bb 100644
 +            results[sid] = entry
 +    return sorted(results.values(), key=lambda item: _updated_at_sort_key(item["updated_at"]), reverse=True)
 diff --git a/acp_adapter/gateway_server.py b/acp_adapter/gateway_server.py
-index c2cb28a51c..4cd4c1debe 100644
+index c2cb28a..4cd4c1d 100644
 --- a/acp_adapter/gateway_server.py
 +++ b/acp_adapter/gateway_server.py
 @@ -5,9 +5,11 @@ import asyncio

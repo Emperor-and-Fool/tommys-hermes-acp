@@ -100,8 +100,8 @@ export interface PeerRef {
     sourceMessageId?: string;
     /** The pane-mail envelope id: the dedupe key, and what the actions address. */
     envelopeId: string;
-    /** Which side sent it: the accent on the card. */
-    forwarderRole?: 'primary' | 'secondant';
+    /** Which side sent it: the accent on the card. `external` is a party outside the editor. */
+    forwarderRole?: 'primary' | 'secondant' | 'external';
     /** Who wrote it: 'user', 'agent', 'tool', a profile name, or 'mixed' on the envelope. */
     sentBy?: string;
     /** The messages the forward carried, so the card can draw one bubble each. */

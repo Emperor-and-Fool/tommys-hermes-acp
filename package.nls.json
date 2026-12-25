@@ -1,8 +1,8 @@
 ﻿{
   "extension.displayName": "Tommys Hermes ACP",
   "extension.description": "Run Hermes Agent in VS Code — two independent agents side by side, steerable while they work, able to hand each other context",
-  "viewsContainers.activitybar.title": "Tommys Dev Chat",
-  "views.tommysChat.name": "Chat",
+  "viewsContainers.activitybar.title": "Tommy's Principal",
+  "views.tommysChat.name": "chat",
   "commands.tommys.toggleChatSurface.title": "Move Chat to Editor / Sidebar",
   "configuration.tommys.chatSurface.description": "Where the chat conversation is rendered.",
   "configuration.tommys.chatSurface.sidebar.description": "In the side bar (the view is the chat).",

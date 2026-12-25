@@ -40,12 +40,12 @@ export interface HistoryViewerHost {
      * Throws when it could not be read; an empty list means Hermes had nothing to send.
      */
     loadRemote(hermesSessionId: string, profile: string): Promise<ChatMessage[]>;
-    /** The sibling pane as the host knows it: the viewer needs it to show a forward button. */
-    otherPane(): { live: boolean; profile: string };
+    /** The sibling pane as the host knows it, and the parties' inboxes: the forward menu's targets. */
+    otherPane(): { live: boolean; profile: string; parties: string[] };
     /** The ticked messages, handed to the host to stage in this tab's composer. */
     onPicked(pick: HistoryPick): void;
-    /** The same ticks, sent to the sibling pane instead of into this composer. */
-    onForwarded(pick: HistoryPick): void;
+    /** The same ticks, sent to the sibling pane — or to the party the click named. */
+    onForwarded(pick: HistoryPick, to?: string): void;
     /** The tab is gone: put the cursor back in the chat composer. */
     focusComposer(): void;
     log(line: string): void;
@@ -190,7 +190,7 @@ export class HistoryViewer {
                 // Presence is posted on change, and this panel is usually created after the last
                 // change: without restating it here the forward button stays hidden for good.
                 const other = this._host.otherPane();
-                this._post({ type: 'setOtherPaneLive', live: other.live, profile: other.profile });
+                this._post({ type: 'setOtherPaneLive', live: other.live, profile: other.profile, parties: other.parties });
                 this._restore();
                 this._replayOutcome();
                 break;
@@ -204,7 +204,7 @@ export class HistoryViewer {
                 if (msg.sessionId !== this._sessionId) {
                     break;
                 }
-                this._forward(msg.indices);
+                this._forward(msg.indices, msg.to);
                 break;
             case 'historyViewerCancel':
                 this._close();
@@ -240,12 +240,12 @@ export class HistoryViewer {
      * picking what the other agent should see — so closing on the first send turns every further
      * pick into a reopen. Cancel is the way out, and it is right there.
      */
-    private _forward(indices: number[]): void {
+    private _forward(indices: number[], to?: string): void {
         const pick = this._resolve(indices);
         if (!pick) {
             return;
         }
-        this._host.onForwarded(pick);
+        this._host.onForwarded(pick, to);
     }
 
     /** Ticked indices → the messages they name and the ref that describes the slice. */

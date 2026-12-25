@@ -24,7 +24,7 @@ export type HostToPane =
     | { type: 'activeAgent'; name: string }
     | { type: 'profileList'; profiles: Array<{ id: string; label: string }> }
     /** The other pane's presence changed: its profile, or nothing when it is gone. */
-    | { type: 'setOtherPaneLive'; live: boolean; profile: string }
+    | { type: 'setOtherPaneLive'; live: boolean; profile: string; parties?: string[] }
     /** The answer to Deliver or Dismiss: the card settles into this state. */
     | { type: 'peerActionResult'; envelopeId: string; state: 'delivered' | 'dismissed' | 'expired'; text?: string }
     /** The profile this pane had is gone: open the dropdown so another can be picked. */
@@ -179,7 +179,7 @@ export type PaneToHost =
     | { type: 'getModels' }
     | { type: 'getProfiles' }
     /** Forward this message to the other pane; the host decides who that is. */
-    | { type: 'forwardMessage'; text: string; sourceMessageId?: string; history?: HistoryRef }
+    | { type: 'forwardMessage'; text: string; sourceMessageId?: string; history?: HistoryRef; to?: string }
     /** Deliver a peer card to the agent as a real user turn. */
     | { type: 'deliverPeer'; envelopeId: string }
     /** Throw a peer card away: no turn, nothing sent. */
@@ -221,7 +221,7 @@ export type PaneToHost =
     // `indices` are the pane's `dataset.sessionIndex` of the ticked groups.
     | { type: 'historyPicked'; sessionId: string; indices: number[] }
     /** Send the ticked slice to the sibling pane as a peer card, its envelope included. */
-    | { type: 'historyForwarded'; sessionId: string; indices: number[] }
+    | { type: 'historyForwarded'; sessionId: string; indices: number[]; to?: string }
     | { type: 'historyViewerCancel' }
     /** Re-send the transcript: the viewer's own re-render, after its role filter changed. */
     | { type: 'reloadHistoryViewer' }

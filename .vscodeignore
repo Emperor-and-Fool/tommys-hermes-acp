@@ -33,6 +33,8 @@ packaging/**
 !packaging/hermes-patches/**
 # …and the Windows launcher the tray step copies into our data home.
 !packaging/windows/**
+# …and the inbox script the notice tells an agent to run for an outside party.
+!packaging/tools/**
 .mocharc.yml
 .vscode-test/**
 package-lock.json

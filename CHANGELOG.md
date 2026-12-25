@@ -9,6 +9,134 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Nothing yet.
 
+## [2.7.0] - 2026-12-25
+
+The inbox the two panes already traded drafts through is open to parties outside the editor — they
+write into it, the agent sees the card it always saw, and its answer comes back through the same
+forward button. An agent's `SOUL.md`, the file that is its personality, is now reachable from a
+folder of the user's own, beside the notes mirror and editable in place. Behind both, the file that
+wires the window together stopped being where the features live. And the rest is what the last
+release's gaps turned out to be: a store install deploy could not find, one folder named twice, and a
+test gate that ran yesterday's build. A window that also runs another AI agent is told how to open
+a line to it, the two sidebar sections are named for their roles, and a reader's hold on the
+transcript now survives a turn starting.
+
+### New
+
+- **An outside party can leave a message for an agent.** It arrives as the same card a forwarded
+  draft does, with the same Deliver/Dismiss gate, headed `From: <party> (external)`; once delivered
+  the agent reads it as `[external message from …]`, never as one of the editor's own panes. The
+  envelope carries `forwarderRole: "external"`, so nothing has to guess where it came from.
+- **"Forward to ▸" on a message.** One click asks where the message goes: the other pane when it is
+  running, and every party that has an inbox, by name with "(external)" after it. The list is read
+  from the mail folder and re-read as that folder changes, so an inbox made a second ago is in the
+  next menu; the viewer's ticked slice takes the same targets.
+- **An agent opens an inbox for a party on request** ("create an inbox for CC") by running
+  `packaging/tools/create-inbox.py`, which writes that party's README: the log, the append-only rule,
+  its address, one example line, and the receipt that marks what it has handled. The session notice
+  names the command, its installed path and the agent's own profile as `--to`, so the agent runs it
+  instead of inventing it.
+- **A party reads and acknowledges with `packaging/tools/read-inbox.py`** — the unread list, a receipt
+  per id with `--ack`, a blocking `--wait` with an optional timeout, and `--json` — rather than
+  re-deriving that scan per message; it refuses a receipt for a message not addressed to it or
+  already receipted. `packaging/tools/pane_mail.py` holds what the two tools must agree on: where
+  the mail folder is, how an address is spelled, how a line is read and appended. All three are
+  python3, standard library, Linux only, and ship in both VSIXes and in a deploy.
+- **An agent's `SOUL.md` is readable and editable from a folder of your own.** Hermes keeps a
+  profile's personality in `SOUL.md` — one for the root profile, one per named agent — and until now
+  that file could only be reached inside Hermes' own home folder. The first chat in a window asks once where a
+  folder should go (Obsidian is recommended), and `PAs - SOULs` is created there, beside the notes
+  mirror and never inside it, with one link per SOUL: `soulmduse-0root.md` for the root profile and
+  `soulmduse-1profile-<name>.md` for each agent. A link points at the real file, so editing it edits
+  that file; there is no copy to keep in step. The question has one button and no opt-out: closing it
+  records nothing and the next start asks again. Choosing a place creates the links and opens no
+  tabs; an agent added later gets its link on its first chat and it is opened for editing. A real
+  file where a link should stand is never touched, nothing is ever deleted, and an agent whose
+  `SOUL.md` does not exist yet is left unlinked and told, rather than given a dead link. Linux only.
+- **The notes mirror's first question says it can be put off.** It now ends with "(You can always add
+  this later through the ⋯ menu.)", in English and Simplified Chinese, so the one-button ask no
+  longer reads as the only chance.
+- **A window that also runs another AI agent is tipped to open a line to it.** The session notice
+  already names the inbox command; when this window has Claude Code (or Copilot, Cline, Continue) —
+  an installed agent extension, or a `CLAUDE.md`/`.claude` in a workspace folder — and that party
+  has no inbox yet, one more line proposes it for that agent by name. A proposal only: the agent
+  asks the user, and the user's yes is what runs the script.
+- **Hermes patch `0004`: a Desktop deep link opens a session with its voice conversation.**
+  `hermes://open/<sessionId>?voice=1` navigates to the session and starts the voice conversation in
+  it — the same start the wake path makes — so one link shows a fresh message and opens the mic. It
+  changes only the Desktop's renderer and takes effect in a rebuilt Desktop
+  (`hermes desktop --build-only`); the Python side is untouched. Optional for 0.23.x, shipped
+  beside `0003`; the patch set's README and changelog name it, and record the open upstream pull
+  requests #160759 and #160767 since the freeze.
+
+### Changed
+
+- **The two sidebar sections are named for their roles.** `Tommys Dev Chat` reads **Tommy's
+  Principal** and `Secondant Chat` reads **Tommy's Secondant**, both with the view `chat`; the
+  extension display names still say Tommy. The old titles repeated the word "chat" twice
+  (`Tommys Dev Chat: Chat`) and named the primary after its development nickname.
+
+### Fixed
+
+- **A turn starting no longer drops the reader's hold on the transcript.** The reader's decision to
+  stay higher up is now theirs until they come back or ask for "now": the status handler for a new
+  turn called `resetAutoScrollFollow()`, so the next scroll yanked the view to the bottom while the
+  agent wrote. A send of the user's own still resets the follow in the composer, and the jump-to-now
+  control still works; session-restore scrolling is untouched.
+- **The panel lists the conversations Hermes Desktop began.** The 0.23 patch's catalog read now
+  covers the editor's threads *and* desktop chats, so a chat appears whichever surface started it;
+  `session/list` keeps its own, narrower meaning for every other ACP client. Oneshot runs and cron
+  turns stay out of both — they are not conversations.
+- **A chat filed under the wrong surface is invisible to it.** Hermes labels a session by the
+  transport of its last turn, and a oneshot turn leaves `source='oneshot'` on a desktop chat, which
+  every listing then hides. Correcting that row's `source` brought the chat back; the panel's read
+  cannot invent the row.
+- **A store install is a deploy target again.** The store names its folder with the platform after
+  the version (`…-2.6.3-universal`), and `scripts/deploy.mjs` compared that whole suffix with
+  `package.json`, so it skipped the only copy the profile listed and exited before copying anything
+  — the secondant included. Only the version is compared now, a deploy keeps the platform the folder
+  already records in its `__metadata`, and the refusal message names the version it compared from the
+  folder as well as the one in the manifest.
+- **The patch folder has one name.** The catalog notice spelled the patches folder itself while its
+  neighbour read the exported constant; both read the constant now, so renaming that folder cannot
+  leave the notice pointing at nothing.
+
+### Repository
+
+- **The peer exchange moved out of the composition root.** `src/host/app.ts` builds parts and hands
+  them ports; the forward, the arriving cards, the two decisions and the 120-second expiry were ~230
+  lines of feature logic inside it. They are `src/host/chat/peerExchange.ts` now, behind a port that
+  names what it needs, and that composition root went from 1470 lines to 1234 (rule M1). Router
+  traffic is unchanged, and receiving is one public entry, so the outside inbox calls the same code
+  a pane does.
+- **`npm test` compiles first.** `package.json` gained a `pretest` that runs the compile, because
+  the test script only runs the compiled output and git does not carry that: on a fresh clone the
+  run failed outright, and on a working checkout it could pass against code the sources no longer
+  had.
+- **The send path left the composition root.** What a send does — the turn's epoch checks, the
+  staged-history handoff, the image refs, and the queue that keeps a message from overtaking a tab
+  switch — is `src/host/chat/sendTurn.ts` now, behind a port; the queue went with it because a steer
+  and the router's enqueues are the same ordering problem. `sendText`, unreachable since Send
+  Selection became reveal-and-insert, is deleted. `src/host/app.ts` 1234 → 1082 lines.
+- **The last of the feature logic followed.** History staging is `src/host/chat/historyStaging.ts`;
+  the two reloads, the quiesce they share and the update check are `src/host/chat/reload.ts`; the
+  rule between the two panes' profiles is `src/host/environment/profileLink.ts`; what a settings or
+  display-language change does to an open window is `src/host/config/apply.ts`; and the location
+  picker the SOUL links and the notes mirror ask through is `src/host/notes/locations.ts`. `src/host/app.ts`
+  is 914 lines: the constructor, the webview plumbing, and one-line delegations — a composition
+  root and nothing else (C1).
+- **The parts that moved last have no tests yet.** `HistoryStaging`, `Reload`, `ProfileLink` and
+  `ConfigApply` are not constructed by anything in the test suite; the moves were checked by the
+  compiler and by a live pass over both reloads and a history pick. The SOUL links do have their own
+  (18 cases in `src/tests/suite/soulsLinks.test.ts`), and the picker they share with the notes is
+  covered by the notes mirror's.
+- **The other-agent tip is a pure function with its own tests.** `otherAgentTip` in
+  `src/host/chat/peerExchange.ts` decides whether a line is owed and words it; the detection —
+  `otherAgentSurfaces` in `src/host/editor/env.ts`, behind the `EditorEnv` port — reads the
+  extensions and the workspace folders. `src/tests/suite/otherAgentTip.test.ts` has 4 cases
+  (named agent, no agent, an agent that already has an inbox, one of two skipped); the suite printed
+  **738 passing**, and `src/host/app.ts` stayed at 914 lines.
+
 ## [2.6.3] - 2026-11-26
 
 The store pages catch up with the README. A marketplace listing only takes new text with a new

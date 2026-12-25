@@ -5,6 +5,15 @@ when it is missing. The series exists because the extension calls three ACP exte
 upstream Hermes does not ship; it stays here until they live on a hermes-agent fork branch with an
 upstream PR.
 
+**0004 (Desktop only).** `hermes://open/<sessionId>?voice=1` opens a session and starts its voice
+conversation in one link. It is a renderer change (`apps/desktop/src/app/contrib/hooks/
+use-desktop-integrations.ts`): after the deep link's `navigate(path)`, `payload.params.voice === '1'`
+calls `requestVoiceConversationStart()` — the same call the wake path makes — so the Desktop's own mic
+opens in the session it just navigated to. It only takes effect in a **rebuilt** Desktop
+(`hermes desktop --build-only`, ~25 s here); the Python side is untouched, so it needs no restart of
+the gateway. Speech output remains `voice.auto_tts` (false on iris), so a spoken turn can be answered
+in text.
+
 Apply the set the installed Hermes version needs — *Which set a given install needs* below has the
 table. The checkout is `~/.hermes/hermes-agent` on Linux and `%LOCALAPPDATA%\hermes\hermes-agent`
 on Windows:
@@ -149,7 +158,6 @@ checkout at the next connect and, when the wrong set is in place, offers **Patch
 
 ## Not done yet
 
-Neither patch is upstream. Until one is, `hermes update` is free to move the class that answers these
-methods again — which is exactly what 0.22.5 did to 0001. The durable fix is a PR against
-NousResearch/hermes-agent; the extension detecting a `null` catalog and proposing the relevant patch
-is the interim stopgap, not a substitute.
+Upstream: issue #160752, PRs #160759 (session methods) and #160767 (model.options, stacked on
+#160759), open since 2026-11-27. Patches stay required on 0.22.x / 0.23.x until a Hermes release
+contains both.

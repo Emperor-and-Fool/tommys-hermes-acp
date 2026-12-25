@@ -115,7 +115,8 @@ export function init(): void {
                     messageList.maybeScrollToBottom();
                 } else if (msg.status === 'prompting') {
                     state.isPrompting = true;
-                    messageList.resetAutoScrollFollow();
+                    // The follow state is the reader's: a turn starting must not drop a hold they
+                    // took while reading higher up. A send of their own resets it in the composer.
                     state.canSend = false;
                     // Deliberately not disabling the textarea: the busy look comes from
                     // .input-composite-shell.waiting and the Send/Stop swap, not from a
@@ -173,7 +174,7 @@ export function init(): void {
                 break;
 
             case 'setOtherPaneLive':
-                messageActions.applyOtherPaneProfile(msg.profile, msg.live);
+                messageActions.applyOtherPaneProfile(msg.profile, msg.live, msg.parties);
                 break;
 
             case 'openProfilePicker':

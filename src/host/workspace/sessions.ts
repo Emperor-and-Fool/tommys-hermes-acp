@@ -424,7 +424,7 @@ export class Sessions {
         forwarderProfile: string;
         forwarderHost: string;
         sourceMessageId?: string;
-        forwarderRole?: 'primary' | 'secondant';
+        forwarderRole?: 'primary' | 'secondant' | 'external';
         sentBy?: string;
         peerMessages?: Array<{ text: string; sentBy?: string; sourceMessageId?: string }>;
     }, text: string, history?: HistoryRef): void {

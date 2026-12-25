@@ -1,0 +1,26 @@
+diff --git a/apps/desktop/src/app/contrib/hooks/use-desktop-integrations.ts b/apps/desktop/src/app/contrib/hooks/use-desktop-integrations.ts
+index 6d744fe2151..8a73c364af2 100644
+--- a/apps/desktop/src/app/contrib/hooks/use-desktop-integrations.ts
++++ b/apps/desktop/src/app/contrib/hooks/use-desktop-integrations.ts
+@@ -12,7 +12,7 @@ import { getSession } from '@/hermes'
+ import { resolveDeepLinkAction } from '@/lib/deeplink-routes'
+ import { pathFromHermesDeepLink, resolveHermesOpenPath } from '@/lib/hermes-open-target'
+ import { storedSessionIdForNotification } from '@/lib/session-ids'
+-import { announceNewSessionDraftKey } from '@/store/composer'
++import { announceNewSessionDraftKey, requestVoiceConversationStart } from '@/store/composer'
+ import { recordAction } from '@/store/desktop-metrics'
+ import { onKeptRouteOpened } from '@/store/gateway-kept-routes'
+ import { requestMcpInstallFromDeepLink } from '@/store/mcp-deeplink-install'
+@@ -501,6 +501,12 @@ export function useDesktopIntegrations({
+ 
+       if (path) {
+         navigate(path)
++
++        // hermes://open/<sessionId>?voice=1 — open a session AND start its voice conversation in
++        // one link (the call the wake path already makes). Speech output stays as configured.
++        if (payload.params?.voice === '1') {
++          requestVoiceConversationStart()
++        }
+       }
+     })
+ 

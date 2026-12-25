@@ -12,7 +12,6 @@ import * as path from 'path';
 import { ModelState } from './models/modelState';
 import { Budget } from './budget/budget';
 import { fetchDeepSeekBalance } from './budget/providers/deepseek';
-import { normalizeHermesCliProfile } from './environment/hermesProfile';
 import { credentialFor } from './environment/providerKey';
 import { EnvironmentDetection } from './environment/detection';
 import { ensureDataHome, onStoreWriteError } from './store/connection';
@@ -20,15 +19,12 @@ import { runMigrations } from './store/migrations';
 import { ProfilesStore } from './store/profiles';
 import { presenceInstanceId, PresenceStore } from './store/presence';
 import { ProfilePresence } from './environment/presence';
-import { getLocale, getWebviewLocale, initI18n, t } from './i18n';
-import { SupportedLocale } from '../shared/i18n';
+import { getWebviewLocale, t } from './i18n';
 import type { ExtensionIdentity } from '../shared/extensionId';
 import type { PrimaryProfileSource } from './activate';
-import { PaneMailInbox, PaneMailOutbox, PaneMailPresence, newEnvelope } from './chat/paneMail';
-import type { PaneMailEnvelope } from '../shared/paneMail';
-import { peerStateAfter } from '../shared/chat';
-import type { ChatMessage, HistoryRef } from '../shared/chat';
-import { peerTurnBlock, peerTurnText } from './chat/peerTurn';
+import { PeerExchange } from './chat/peerExchange';
+import type { HistoryRef } from '../shared/chat';
+import { SendTurn } from './chat/sendTurn';
 import { buildWebviewHtml, configMessage, pluginInfoMessage, webviewResources } from './webview/html';
 import { isExternalLinkAllowed } from './webview/externalLinks';
 import { Surfaces } from './webview/surfaces';
@@ -40,6 +36,8 @@ import { createEditorFiles } from './editor/files';
 import { createEditorFolders } from './editor/folders';
 import { createEditorNotices } from './editor/notices';
 import { createEditorChoices } from './editor/choices';
+import { SoulsLinks } from './souls/links';
+import { SoulsStore } from './souls/store';
 import { createEditorSettings } from './editor/settings';
 import { createEditorStatusBar } from './editor/statusBar';
 import type { EditorLog } from '../shared/editor';
@@ -60,75 +58,34 @@ import { resolveHermesRoot } from './environment/hermesPaths';
 import { PATCH_FOLDER } from './environment/hermesPatches';
 import { patchLockPathFor } from './store/paths';
 import { PromptRunner } from './chat/promptRunner';
-import { HistoryStages, blockMessageLines, historySliceBody } from './chat/historyAttach';
-import { exportSessionMessages, matchMessageIds, toChatMessages } from './chat/historyLookup';
+import { HistoryStages } from './chat/historyAttach';
+import { HistoryStaging } from './chat/historyStaging';
+import { Reload } from './chat/reload';
+import { ProfileLink } from './environment/profileLink';
+import { ConfigApply } from './config/apply';
 import { Approvals } from './permissions/approvals';
 import { PermissionsStore } from './permissions/store';
-import type { HistoryPick } from './webview/historyViewer';
 import { classifyLogLevel, LogLevel } from './logLevel';
-
-/** How long an unanswered peer card keeps its buttons. Mirrors the permission-card timeout. */
-const PEER_CARD_TIMEOUT_MS = 120_000;
 
 export class App implements vscode.WebviewViewProvider {
 
-    /**
-     * The profile the *other* extension is on, when it has told us. Withheld from this pane's
-     * picker for the same reason it withholds ours: the two may not share one profile, and the
-     * rule should not depend on which side the user is looking at.
-     */
-    private _siblingProfile = '';
-
     /** Called by the secondant: the profile it just connected to, or moved to. */
-    registerSiblingProfile(profile: string): void {
-        const next = profile || '';
-        if (next === this._siblingProfile) {
-            return;
-        }
-        this._siblingProfile = next;
-        this._log(`Sibling profile is "${next}"; withholding it from the picker`);
-        // The open picker lists from the last post, so re-post or it keeps offering it.
-        this._profiles.postList();
-    }
+    public registerSiblingProfile(profile: string): void { this._profileLink.register(profile); }
 
-    get activeProfile(): string {
-        // The Hermes CLI profile, not the label the chip shows. Two agents can be named
-        // anything; what they must never share is the profile the agent actually runs on.
-        return this._profiles.resolveTarget().cliProfile;
-    }
+    get activeProfile(): string { return this._profileLink.active(); }
 
     /** The ⋯ menu's agent group: the notes folder, the mirror, the memory limit. */
     get notes() { return { ...this._mirror.commands, memorySize: () => this._size.run(this._session.sessionProfileId) }; }
 
     /** Fires when this extension's agent moves to another profile; the secondant listens. */
-    private readonly _profileListeners = new Set<(name: string) => void>();
-
-    /** A plain set, not `vscode.EventEmitter`: the root holds no `vscode.*` value (F6). */
-    readonly onDidChangeProfile = (listener: (name: string) => void): { dispose(): void } => {
-        this._profileListeners.add(listener);
-        return { dispose: () => { this._profileListeners.delete(listener); } };
-    };
-
-    /** Tell every listener, each once: a listener added while firing hears the next change. */
-    private _fireProfileChanged(name: string): void {
-        for (const listener of Array.from(this._profileListeners)) {
-            listener(name);
-        }
-    }
+    readonly onDidChangeProfile = (listener: (name: string) => void): { dispose(): void } =>
+        this._profileLink.onDidChange(listener);
 
     /**
      * The secondant may not share the primary's profile. Returns true when it had to let go, so
      * the caller can say so: the link is dropped and the pane's picker opens on its own.
      */
-    dropSharedProfile(primaryProfile: string): boolean {
-        if (!primaryProfile || this.activeProfile !== primaryProfile) {
-            return false;
-        }
-        this._connection.drop();
-        this._log(`Profile "${primaryProfile}" belongs to the primary; disconnected`);
-        this._postMessage({ type: 'openProfilePicker' });
-        return true;
-    }
+    public dropSharedProfile(primaryProfile: string): boolean { return this._profileLink.dropIfShared(primaryProfile); }
 
     // ---- Session State ----
     private _historyDir: string;
@@ -144,6 +101,9 @@ export class App implements vscode.WebviewViewProvider {
     private _mirror: NotesMirror;
     /** How much memory the current agent may keep: shown, chosen, and set through Hermes' CLI. */
     private _size: MemorySize;
+
+    /** Hermes' own SOUL files, reachable from a folder the user picked. */
+    private _souls: SoulsLinks;
 
     /** The tab list, the active id, the transcript, the hidden rows, the scope and the store. */
     private _session!: Sessions;
@@ -169,11 +129,11 @@ export class App implements vscode.WebviewViewProvider {
                 this._session.sessionProfileId,
                 this._projects.currentId(),
                 tabId,
-                this._notes.notice(this._session.sessionProfileId))
+                this._notes.notice(this._session.sessionProfileId) + this._peers.noticeLine(this._env.otherAgentSurfaces()))
             : '',
         log: (line) => this._log(line),
         post: (msg) => this._postMessage(msg),
-        otherSessionIsPrompting: () => this._otherSessionIsPrompting(),
+        otherSessionIsPrompting: () => this._reload.otherSessionIsPrompting(),
         acpStatus: () => this._connection.acp?.status,
         isViewingPromptSession: () => !this._turn.promptSessionId || this._turn.promptSessionId === this._session.activeId,
         cancelPendingPermissions: () => this._turn.cancelPendingPermissions(),
@@ -202,7 +162,7 @@ export class App implements vscode.WebviewViewProvider {
     private readonly _budget = new Budget({
         item: createEditorStatusBar(),
         own: () => ({ profile: this._profiles.resolveTarget().cliProfile, label: this._profiles.displayName, connected: !!this._connection.acp }),
-        other: () => this._presence.live().find(row => row.cliProfile === this._siblingProfile && row.role !== this._id.role),
+        other: () => this._presence.live().find(row => row.cliProfile === this._profileLink.sibling() && row.role !== this._id.role),
         watch: (handler) => this._presence.watch(handler),
         credentials: (profile) => credentialFor(profile),
         balance: fetchDeepSeekBalance,
@@ -224,8 +184,6 @@ export class App implements vscode.WebviewViewProvider {
         },
     });
 
-    private _webviewLocale?: SupportedLocale;
-
     /** Which model, from where: the chip, the switch, and the persisted choice. */
     private readonly _models: ModelState = new ModelState({
         acp: () => this._connection.acp,
@@ -235,7 +193,7 @@ export class App implements vscode.WebviewViewProvider {
         profileScope: () => ({ historyDir: this._historyDir, sessionProfileId: this._session.sessionProfileId }),
         post: (msg) => this._postMessage(msg),
         log: (line) => this._log(line),
-        otherSessionIsPrompting: () => this._otherSessionIsPrompting(),
+        otherSessionIsPrompting: () => this._reload.otherSessionIsPrompting(),
         detachOtherPrompt: () => this._turn.detachActivePrompt(this._turn.promptSessionId!, { savePartial: true }),
         setBoundSessionId: (id) => { this._acpBoundSessionId = id; },
     });
@@ -251,9 +209,9 @@ export class App implements vscode.WebviewViewProvider {
         html: (webview) => this._getHtml(webview),
         wire: (webview, surface) => this._wireMessages(webview, surface),
         activeTabTitle: () => this._session.tabs.find(item => item.id === this._session.activeId)?.title || t('newChat'),
-        onViewResolved: () => { this._webviewLocale = getLocale(); },
+        onViewResolved: () => { this._config.viewResolved(); },
         onViewVisible: () => {
-            this._syncWebviewLocale();
+            this._config.syncWebviewLocale();
             this._rootPicker.railShown();
             if (!this._connection.acp) {
                 this._connection.connect();
@@ -272,13 +230,10 @@ export class App implements vscode.WebviewViewProvider {
         localResourceRoots: () => [this._extensionUri],
         tabs: () => this._session.tabs,
         profile: () => this._profiles.resolveTarget().cliProfile,
-        otherPane: () => {
-            const other = this._mail?.presence.other();
-            return { live: !!other, profile: other ? other.profile : '' };
-        },
-        loadRemote: (hermesSessionId, profile) => this._loadHistoryRemote(hermesSessionId, profile),
-        onPicked: (pick) => { this._stageHistory(pick); },
-        onForwarded: (pick) => { this._forwardHistoryPick(pick); },
+        otherPane: () => this._peers.otherPane(),
+        loadRemote: (hermesSessionId, profile) => this._history.loadRemote(hermesSessionId, profile),
+        onPicked: (pick) => { this._history.pick(pick); },
+        onForwarded: (pick, to) => { this._history.forwardPick(pick, to); },
         focusComposer: () => this._postMessage({ type: 'focusComposer' }),
         log: (line) => this._log(line),
     });
@@ -288,6 +243,18 @@ export class App implements vscode.WebviewViewProvider {
      * tab must never ride along with another tab's send.
      */
     private readonly _historyStages: HistoryStages = new HistoryStages();
+
+    /** Another conversation's transcript, ticked: the chip, the lookup and the slice that travels. */
+    private readonly _history: HistoryStaging;
+
+    /** The extension's own lifecycle: the two reloads, and the quiesce both start with. */
+    private readonly _reload: Reload;
+
+    /** The other pane's profile, the rule against sharing it, and the change listeners. */
+    private readonly _profileLink: ProfileLink;
+
+    /** A settings change, a language change and the model sync they end in. */
+    private readonly _config: ConfigApply;
 
     /** Permissions: the profile's approval mode and the red action, with its own store. */
     private readonly _approvals: Approvals;
@@ -314,7 +281,7 @@ export class App implements vscode.WebviewViewProvider {
     /** A catalog Hermes does not answer earns one notice per connect, naming the patch it needs. */
     private readonly _catalogNotice = new CatalogNotice({
         hermesVersion: () => this._connection.acp?.agentVersion || '',
-        patchFolder: () => path.join(this._extensionUri.fsPath, 'packaging', 'hermes-patches'),
+        patchFolder: () => path.join(this._extensionUri.fsPath, PATCH_FOLDER),
         info: (message) => this._notices.info(message),
         choices: createEditorChoices(),
         patch: () => this._patchSetup.promptCatalog(),
@@ -352,13 +319,37 @@ export class App implements vscode.WebviewViewProvider {
     /** The permission root: which of a multi-folder workspace's folders Hermes works in. */
     private readonly _rootPicker: RootPicker;
 
-    /** The two panes trade drafts through one shared file; this is this side of the trade. */
-    private _mail?: { outbox: PaneMailOutbox; inbox: PaneMailInbox; presence: PaneMailPresence };
+    /**
+     * The two panes trade drafts through one shared file; this is this side of the trade: the
+     * cards that arrive, the decisions that settle them, and who else is there.
+     */
+    private readonly _peers = new PeerExchange({
+        profile: () => this._ownProfile(),
+        role: () => this._id.role,
+        post: (message) => this._postMessage(message),
+        log: (line) => this._log(line),
+        state: () => this._context.globalState,
+        notice: (message) => this._notices.info(message),
+        messages: () => this._session.messages,
+        savePeer: (peer, text, history) => this._session.savePeerMessage({
+            id: peer.envelopeId,
+            forwarderProfile: peer.forwarderProfile,
+            forwarderHost: peer.forwarderHost,
+            sourceMessageId: peer.sourceMessageId,
+            forwarderRole: peer.forwarderRole,
+            sentBy: peer.sentBy,
+            peerMessages: peer.peerMessages,
+        }, text, history),
+        setPeerState: (envelopeId, state) => this._session.setPeerState(envelopeId, state),
+        shortenPeer: (envelopeId, note) => this._session.shortenPeerMessage(envelopeId, note),
+        activeTabId: () => this._session.activeId,
+        sendTurn: (text) => this._send.enqueue(() => this._send.send(text)),
+    });
 
     private _output: EditorLog;
 
-    /** Serializes webview send so rapid sends cannot overlap. */
-    private _chatOpChain: Promise<void> = Promise.resolve();
+    /** The send path: one queue over the composer's message, a steer, and the switch that follows. */
+    private readonly _send: SendTurn;
 
     constructor(
         private readonly _id: ExtensionIdentity,
@@ -399,7 +390,7 @@ export class App implements vscode.WebviewViewProvider {
             heldElsewhere: () => this._presence.live().map(row => row.cliProfile).filter(Boolean),
             excludedProfiles: () => excludedProfiles({
                 primary: this._primary?.activeProfile || '',
-                sibling: this._siblingProfile,
+                sibling: this._profileLink.sibling(),
                 elsewhere: this._presence.live(),
             }),
         });
@@ -425,6 +416,17 @@ export class App implements vscode.WebviewViewProvider {
         this._notes = new AgentNotes(notesStore, notesHost);
         this._mirror = new NotesMirror(notesStore, this._notes, notesHost);
         this._size = new MemorySize(notesHost);
+        // The SOUL links reuse the words, the picker and the log the notes feature already has. Its
+        // own store and its own folder, a sibling of the mirror's — never inside it.
+        this._souls = new SoulsLinks(new SoulsStore(this._historyDir), {
+            log: (line: string) => this._log(line),
+            info: (message: string) => this._notices.info(message),
+            choices: notesHost.choices,
+            agents: () => this._profiles.agents(),
+            currentAgentName: () => this._profiles.agentNameFor(this._session.sessionProfileId),
+            otherWindowLive: () => this._presence.live().length > 0,
+            openDocument: (filePath: string) => createEditorFiles().open(filePath),
+        });
         this._mirror.repairOnStart();
         // Announced before anything asks who may run what: the pickers read the other windows'
         // rows through `_presence.live()`, and this instance's own row is what they see there.
@@ -513,7 +515,7 @@ export class App implements vscode.WebviewViewProvider {
                 agentName: (id) => this._profiles.agentNameFor(id),
             }));
         this._session.init();
-        this._startPaneMail();
+        this._peers.start(this._extensionUri.fsPath);
         this._lifecycle = new TabLifecycle({
             acp: () => this._connection.acp,
             session: this._session,
@@ -528,19 +530,19 @@ export class App implements vscode.WebviewViewProvider {
             promptSessionId: () => this._turn.promptSessionId,
             sessionProfileId: () => this._session.sessionProfileId,
             detachActivePrompt: (id, options) => this._turn.detachActivePrompt(id, options),
-            otherSessionIsPrompting: () => this._otherSessionIsPrompting(),
-            syncModelStateForCurrentSession: () => this._syncModelStateForCurrentSession(),
+            otherSessionIsPrompting: () => this._reload.otherSessionIsPrompting(),
+            syncModelStateForCurrentSession: () => this._config.syncModelState(),
             syncPromptUiIfReturningToOwner: () => this._turn.restoreOwnerPromptUi(),
             snapshotModelFromProfile: () => this._models.snapshotFromProfile(),
             saveCatalog: () => this._session.saveCatalog(),
             saveCurrent: () => this._session.saveCurrent(),
             ensureRegistered: () => this._session.ensureRegistered(),
             postSessionList: () => this._session.postList(),
-            postHistoryState: (tabId) => this._postHistoryState(tabId),
+            postHistoryState: (tabId) => this._history.postState(tabId),
             dropHistoryStage: (tabId) => this._historyStages.drop(tabId),
             activate: (id, options) => this._session.activate(id, options),
-            reinjectOpenPeers: () => this._mail?.inbox.reinjectOpen(),
-            enqueueChatOp: (op) => this._enqueueChatOp(op),
+            reinjectOpenPeers: () => this._peers.reinjectOpen(),
+            enqueueChatOp: (op) => this._send.enqueue(op),
             openSessionSurface: () => {
                 if (this._surfaces.mode === 'editor' && !this._surfaces.hasPanel) {
                     this._surfaces.openPanel();
@@ -569,7 +571,7 @@ export class App implements vscode.WebviewViewProvider {
             postWebviewLog: (line, level) => this._postWebviewLog(line, level),
             steerNotice: (text) => this._log(text),
             profileChanged: (name) => {
-                this._fireProfileChanged(name);
+                this._profileLink.fire(name);
                 // Presence is not written here: a switch only sets the selection, and a profile the
                 // guarantee refuses must not be announced. The connect that lands writes it.
                 // Push it up too: the primary's picker must stop offering this profile.
@@ -593,6 +595,9 @@ export class App implements vscode.WebviewViewProvider {
             // first-run question waits for this moment, when another window can be seen at all.
             this._notes.ensure(this._session.sessionProfileId);
             void this._mirror.askIfDue();
+            // Hermes' SOUL files, at the same moment and for the same reason: a connect is when
+            // this window knows it is not the only one, and a new agent gets its link here.
+            void this._souls.onAgentActive();
         });
 
         context.subscriptions.push(
@@ -600,173 +605,62 @@ export class App implements vscode.WebviewViewProvider {
             { dispose: this._rootPicker.start() },
             { dispose: this._approvals.start() },
             this._settings.onDidChange(affects => {
-                void this._onConfigurationChanged(affects);
+                void this._config.applyChange(affects);
             })
         );
+        this._send = new SendTurn({
+            post: (msg) => this._postMessage(msg),
+            log: (line) => this._log(line),
+            session: this._session,
+            turn: this._turn,
+            connection: this._connection,
+            models: this._models,
+            historyStages: this._historyStages,
+            attachments: this._attachments,
+        });
+        this._history = new HistoryStaging({
+            post: (msg) => this._postMessage(msg),
+            log: (line) => this._log(line),
+            stages: this._historyStages,
+            activeTabId: () => this._session.activeId,
+            resolveExecutable: () => this._detection.resolveExecutable(),
+            forward: (ref, body, to) => this.forwardMessage(undefined, undefined, ref, body, to),
+        });
+        this._reload = new Reload({
+            log: (line) => this._log(line),
+            post: (msg) => this._postMessage(msg),
+            turn: this._turn,
+            session: this._session,
+            connection: this._connection,
+            models: this._models,
+            peers: this._peers,
+            lifecycle: this._lifecycle,
+            selectionId: () => this._profiles.selectionId,
+            commands: this._commands,
+            extensionId: () => this._extensionId,
+        });
+        this._profileLink = new ProfileLink({
+            log: (line) => this._log(line),
+            post: (msg) => this._postMessage(msg),
+            profiles: this._profiles,
+            connection: this._connection,
+        });
+        this._config = new ConfigApply({
+            post: (msg) => this._postMessage(msg),
+            postConfig: () => this._postConfig(),
+            settings: this._settings,
+            profiles: this._profiles,
+            approvals: this._approvals,
+            connection: this._connection,
+            models: this._models,
+            session: this._session,
+            otherSessionIsPrompting: () => this._reload.otherSessionIsPrompting(),
+            boundSessionId: () => this._acpBoundSessionId,
+        });
+
         // Last, and only here: the item draws once as it starts, and its first draw asks this
         // window for the connection, the profile and the presence table — all three exist now.
         this._budget.start();
-    }
-
-    private _otherSessionIsPrompting(): boolean {
-        return this._connection.acp?.status === 'prompting'
-            && !!this._turn.promptSessionId
-            && this._turn.promptSessionId !== this._session.activeId;
-    }
-
-    private async _handleUserMessage(text: string, images?: Array<{ mimeType: string; data: string }>): Promise<void> {
-        // The tab whose pane sent this. Captured before any await: `promptSessionId` is only set
-        // once the turn is ready, and a switch mid-send must not move the message to the new tab.
-        const tabId = this._session.activeId;
-        const epoch = this._turn.sendEpoch;
-        await this._connection.awaitSessionReady();
-        if (epoch !== this._turn.sendEpoch) {
-            return;
-        }
-        await this._models.awaitSwitch();
-        if (epoch !== this._turn.sendEpoch) {
-            return;
-        }
-        if (!this._session.hasOpenChat()) {
-            // A chat is open when a tab is on screen, or a blank one `+` minted: an empty window
-            // used to refuse here even after `+`, because the check asked for a record that only
-            // the first turn writes.
-            this._log('Send refused: no chat is open in this window');
-            this._postMessage({ type: 'noActiveTab' });
-            return;
-        }
-        const readiness = await this._turn.ensureSessionReady();
-        if (epoch !== this._turn.sendEpoch) {
-            return;
-        }
-        if (!readiness.ok) {
-            // The pane keeps its history, and the reader gets one reason: the specific one when
-            // ensureSessionReady could name it, the generic one only when it could not. Either way
-            // the text goes back into the composer: the pane emptied it before the agent answered.
-            if (!readiness.notified) {
-                this._postMessage({ type: 'addMessage', role: 'assistant', text: t('sessionNotWritable') });
-            }
-            this._postMessage({ type: 'insertInput', text });
-            return;
-        }
-        const imageCount = images?.length ?? 0;
-        this._log(`User message: ${text.slice(0, 80)}${imageCount ? ` [+${imageCount} image(s)]` : ''}`);
-        // This tab's staged pick, and only this tab's: a lookup still running is waited for
-        // rather than sending the anchor. runHermesCommand caps the export at 15 s.
-        if (this._historyStages.current(tabId)) {
-            await this._historyStages.waitFor(tabId);
-            if (epoch !== this._turn.sendEpoch) {
-                return;
-            }
-        }
-        // This tab's own session is a legal source: a reset leaves the agent with no memory of
-        // the very messages the user wants back.
-        const staged = this._historyStages.current(tabId);
-        this._models.snapshotFromProfile();
-        this._turn.promptSessionId = tabId;
-        const imageRefs = images && images.length ? this._attachments.storeImages(images) : undefined;
-        if (imageRefs && imageRefs.length) {
-            // The tab is bound by ensureSessionReady above, so this is the Hermes id the replay
-            // for this conversation will look the images up by.
-            const record = this._session.tabs.find(rec => rec.id === tabId);
-            this._attachments.indexAttachments(
-                {
-                    sessionId: record?.hermesSessionId || tabId,
-                    sessionProfileId: this._session.sessionProfileId,
-                },
-                imageRefs,
-                text,
-            );
-        }
-        if (staged) {
-            // The card is part of the transcript before the question it belongs to, both live
-            // and in the stored file, so a reload reads the same way.
-            const lines = blockMessageLines(staged.ref, staged.messages).join('\n');
-            this._session.saveMessage('history', lines, undefined, undefined, staged.ref);
-            this._postMessage({
-                type: 'addMessage',
-                role: 'history',
-                text: lines,
-                history: staged.ref,
-                sessionId: this._session.activeId,
-            });
-        }
-        this._session.saveOutgoingUser(text, imageRefs);
-        if (epoch !== this._turn.sendEpoch) {
-            return;
-        }
-        // The turn's own blocks: the attached conversation, the tree notice, what was typed, the
-        // images — composed by the runner, which is where the send lives.
-        await this._turn.sendUserTurn(tabId, text, images);
-        if (staged) {
-            this._historyStages.clear(tabId);
-            if (this._session.activeId === tabId) {
-                this._postMessage({ type: 'historyCleared' });
-            }
-        }
-    }
-
-    /**
-     * Text aimed at the running turn.
-     *
-     * Hermes takes `/steer <text>` during a run and delivers it after the current tool batch.
-     * If the turn ended between typing and pressing, the same text goes out as a normal message —
-     * which is why the pane shows nothing itself: the row arrives here, marked or not.
-     */
-    private _handleSteer(text: string): void {
-        const body = (text || '').trim();
-        if (!body) {
-            return;
-        }
-        const acp = this._connection.acp;
-        if (!acp || acp.status !== 'prompting') {
-            this._log('Steer: no turn in flight, sending as a message');
-            this._postMessage({ type: 'addMessage', role: 'user', text: body, sessionId: this._session.activeId });
-            this._enqueueChatOp(() => this._handleUserMessage(body));
-            return;
-        }
-        // Not through the chat-op chain: the running turn's own send holds it until the turn
-        // ends, so a queued steer would only ever arrive after there is nothing left to steer.
-        void (async () => {
-            const sessionId = this._session.activeId;
-            if (await acp.steer(body)) {
-                this._session.saveSteerMessage(body);
-                this._postMessage({ type: 'addMessage', role: 'user', text: body, steer: true, sessionId });
-                return;
-            }
-            this._log('Steer refused by the agent, sending as a message');
-            this._postMessage({ type: 'addMessage', role: 'user', text: body, sessionId });
-            this._enqueueChatOp(() => this._handleUserMessage(body));
-        })();
-    }
-
-    /**
-     * `Send Selection to Hermes` arrives as a command rather than from the composer, so it used to
-     * build its own send: no queue, so it could interleave with a tab switch; no zero-tab guard, so
-     * it stored a message against no tab; and its own readiness check, duplicating the one in
-     * `_handleUserMessage`. It now posts the echo and hands the send to the same queue the composer
-     * uses, where the tab exists, the session is bound and the send epoch is checked.
-     */
-    public async sendText(text: string): Promise<void> {
-        await this._connection.awaitSessionReady();
-        await this._models.awaitSwitch();
-        if (!this._connection.acp) {
-            this._notices.warn(t('hermesNotConnectedConnecting'));
-            await this._connection.connect();
-        }
-        if (!this._connection.acp) {
-            this._notices.warn(t('hermesNotConnected'));
-            return;
-        }
-        if (!this._session.hasOpenChat()) {
-            this._log('Send refused: no chat is open in this window');
-            this._notices.warn(t('noActiveTabHint'));
-            return;
-        }
-        this._enqueueChatOp(async () => {
-            this._postMessage({ type: 'addMessage', role: 'user', text, sessionId: this._session.activeId });
-            await this._handleUserMessage(text);
-        });
     }
 
     /** Commands from extension.ts. The work lives in environment/detection.ts. */
@@ -774,167 +668,16 @@ export class App implements vscode.WebviewViewProvider {
 
     public configureEnvironment(): void { this._detection.configureEnvironment(); }
 
-    private async _onConfigurationChanged(affects: (key: string) => boolean): Promise<void> {
-        if (affects('showThoughts') || affects('showToolCalls')) {
-            this._postConfig();
-        }
-        if (affects('models') || affects('defaultModel')) {
-            if (!this._models.isRuntimeSource()) {
-                this._models.reset();
-            }
-            void this._models.sync();
-        }
-        const reconnectKeys = ['path', 'profile'];
-        if (affects('profile')) {
-            // Another profile means another approvals.mode.
-            this._approvals.onProfileChanged();
-        }
-        if (reconnectKeys.some(key => affects(key))) {
-            if (affects('profile')) {
-                this._profiles.selectionId = normalizeHermesCliProfile(this._settings.get<string>('profile'));
-            }
-            await this._connection.reconnectForConfig();
-        }
-    }
-
-    /** Push updated locale strings when VS Code display language changes. */
-    public updateLocale(): void {
-        this._webviewLocale = undefined;
-        this._syncWebviewLocale();
-    }
-
-    private _syncWebviewLocale(): void {
-        const current = initI18n();
-        if (current === this._webviewLocale) {
-            return;
-        }
-        this._webviewLocale = current;
-        this._postMessage({ type: 'setLocale', locale: getWebviewLocale() });
-        this._session.postList();
-    }
-
-    private async _syncModelStateForCurrentSession(): Promise<void> {
-        await this._models.sync();
-        if (this._otherSessionIsPrompting()) {
-            return;
-        }
-        if (this._acpBoundSessionId === this._session.activeId) {
-            await this._models.applySessionPreference();
-        }
-    }
+    /** Push updated locale strings when the editor's display language changes. */
+    public updateLocale(): void { this._config.updateLocale(); }
 
     /** Phase 3: another session's transcript, read-only, in one temporary editor tab. */
     public openHistoryViewer(hermesSessionId: string, title: string): void {
         this._historyViewer.open(hermesSessionId, title);
     }
 
-    /**
-     * A session with no tab here: read it from Hermes, never cache it.
-     *
-     * Both failures throw: no executable here, or an export that could not be read. The viewer
-     * catches either and says "could not read it"; an empty list travels as empty, because Hermes
-     * really can return a session with nothing in it.
-     */
-    private async _loadHistoryRemote(hermesSessionId: string, profile: string): Promise<ChatMessage[]> {
-        const executable = await this._detection.resolveExecutable();
-        if (!executable) {
-            this._log('History viewer: no Hermes executable found; cannot fetch the transcript');
-            throw new Error('no Hermes executable found');
-        }
-        const exported = await exportSessionMessages(executable, profile, hermesSessionId);
-        const messages = toChatMessages(exported);
-        this._log(
-            `History viewer: export for ${hermesSessionId} returned ${exported.length} row(s), ` +
-                `${messages.length} usable`
-        );
-        return messages;
-    }
-
-    /** The viewer came back with ticks: the chip first, the real ids when the lookup answers. */
-    private _stageHistory(pick: HistoryPick): void {
-        const tabId = this._session.activeId;
-        const staged = this._historyStages.stage(tabId, pick.ref, pick.messages);
-        this._postMessage({ type: 'historyStaged', ref: staged.ref, pending: true });
-        this._historyStages.begin(tabId, this._lookupHistoryIds(tabId, pick));
-    }
-
-    /**
-     * A slice ticked in the viewer, sent to the sibling pane instead of into this composer.
-     *
-     * It lands there as a draft card — envelope plus body — and nothing reaches either agent until
-     * that pane's user delivers it. The ref travels as data, so the card draws its envelope rather
-     * than reading a description of itself.
-     */
-    private _forwardHistoryPick(pick: HistoryPick): void {
-        this.forwardMessage(undefined, undefined, pick.ref, historySliceBody(pick.ref, pick.messages));
-    }
-
-    /**
-     * The real Hermes ids for the picked lines, read from the export at Attach time.
-     * A failed or slow export is not an error: the block falls back to the anchor.
-     */
-    private async _lookupHistoryIds(tabId: string, pick: HistoryPick): Promise<void> {
-        let match: { ids: Array<number | null>; from?: number; to?: number } | null = null;
-        try {
-            const executable = await this._detection.resolveExecutable();
-            if (executable) {
-                const exported = await exportSessionMessages(executable, pick.ref.profile, pick.ref.sessionId);
-                if (exported.length) {
-                    match = matchMessageIds(pick.messages, exported);
-                } else {
-                    this._log('History lookup: the export returned no messages; attaching by anchor');
-                }
-            } else {
-                this._log('History lookup: no Hermes executable found; attaching by anchor');
-            }
-        } catch (err) {
-            const message = err instanceof Error ? err.message : String(err);
-            this._log(`History lookup failed: ${message}`);
-        }
-        this._finishHistoryStaging(tabId, pick, match);
-    }
-
-    /** Stage what the lookup gave (the anchor when it gave nothing) and restate the chip. */
-    private _finishHistoryStaging(
-        tabId: string,
-        pick: HistoryPick,
-        match: { ids: Array<number | null>; from?: number; to?: number } | null
-    ): void {
-        const current = this._historyStages.current(tabId);
-        // A different pick staged in this tab while the lookup ran: only the live one is restated.
-        if (!current || current.ref.sessionId !== pick.ref.sessionId || current.ref.title !== pick.ref.title) {
-            return;
-        }
-        const ref = match ? { ...pick.ref, from: match.from, to: match.to } : pick.ref;
-        const staged = this._historyStages.stage(tabId, ref, pick.messages, match ? match.ids : undefined);
-        const matched = (staged.ref.messageIds || []).some(id => id !== null);
-        // The entry is this tab's; the pane is only told when this tab is the one on screen.
-        if (this._session.activeId === tabId) {
-            this._postMessage({ type: 'historyStaged', ref: staged.ref, pending: false });
-        }
-        this._log(`History staged in ${tabId}: ${staged.messages.length} message(s), ${matched ? 'ids found' : 'anchor only'}`);
-    }
-
-    /** The executable the connection would start: the configured path first, then the search. */
     /** The chip's X: drop the active tab's pick and say so. */
-    public clearHistoryStaged(): void {
-        this._historyStages.clear(this._session.activeId);
-        this._postMessage({ type: 'historyCleared' });
-    }
-
-    /** The pane is showing another tab now: restate that tab's own pick, or that it has none. */
-    private _postHistoryState(tabId: string): void {
-        const staged = this._historyStages.current(tabId);
-        if (!staged) {
-            this._postMessage({ type: 'historyCleared' });
-            return;
-        }
-        this._postMessage({
-            type: 'historyStaged',
-            ref: staged.ref,
-            pending: this._historyStages.isPending(tabId),
-        });
-    }
+    public clearHistoryStaged(): void { this._history.clear(); }
 
     public resolveWebviewView(
         webviewView: vscode.WebviewView,
@@ -967,11 +710,11 @@ export class App implements vscode.WebviewViewProvider {
     /** A new pane knows nothing: replay the live state instead of leaving placeholders. */
     private _onWebviewReady(surface: ChatSurface): void {
         // A fresh pane has no presence flag yet: answer once, unprompted.
-        this._mail?.presence.refresh(true);
+        this._peers.refreshPresence(true);
 
         this._log('WebView ready');
         this._surfaces.postRole(surface);
-        this._syncWebviewLocale();
+        this._config.syncWebviewLocale();
         this._postPluginInfo();
         this._session.postList();
         // The tree is its own message: a fresh pane that never hears it draws every tab on the plane.
@@ -989,7 +732,7 @@ export class App implements vscode.WebviewViewProvider {
         this._postMessage({ type: 'activeAgent', name: this._profiles.displayName });
         this._models.postList();
         if (surface.role === 'chat') {
-            this.expireStalePeers();
+            this._peers.expireStalePeers();
             this._lifecycle.restoreMessages(surface);
         }
         if (this._surfaces.mode === 'editor' && !this._surfaces.hasPanel
@@ -1025,13 +768,13 @@ export class App implements vscode.WebviewViewProvider {
                 this._env.openExternal(url);
             },
             ready: () => this._onWebviewReady(surface),
-            enqueueChatOp: (op) => this._enqueueChatOp(op),
-            handleUserMessage: (text, images) => this._handleUserMessage(
+            enqueueChatOp: (op) => this._send.enqueue(op),
+            handleUserMessage: (text, images) => this._send.send(
                 text,
                 images as Array<{ mimeType: string; data: string }> | undefined,
             ),
             handleCancel: () => this._turn.cancel(),
-            handleSteer: (text) => this._handleSteer(text),
+            handleSteer: (text) => this._send.steer(text),
             permissionRoot: this._rootPicker.commands,
             handleOpenFile: (path) => this._files.openFile(path),
             handleListFiles: (query, requestId) => this._files.listFiles(query, requestId),
@@ -1048,7 +791,7 @@ export class App implements vscode.WebviewViewProvider {
             switchModel: (configId, valueId) => this._models.switchModel(configId, valueId),
             syncModels: () => this._models.sync(),
             postProfileList: () => this._profiles.postList(),
-            forwardMessage: (text, sourceMessageId, history) => this.forwardMessage(text, sourceMessageId, history),
+            forwardMessage: (text, sourceMessageId, history, body, to) => this.forwardMessage(text, sourceMessageId, history, body, to),
             deliverPeer: (envelopeId) => this.deliverPeer(envelopeId),
             dismissPeer: (envelopeId) => this.dismissPeer(envelopeId),
             deliverAllPeers: () => this.deliverAllPeers(),
@@ -1116,285 +859,26 @@ export class App implements vscode.WebviewViewProvider {
 
     private _postWebviewLog(line: string, level: LogLevel): void { this._postMessage({ type: 'log', line, level }); }
 
-    private _enqueueChatOp(op: () => Promise<void>): void {
-        this._chatOpChain = this._chatOpChain
-            .then(op)
-            .catch((err) => {
-                const msg = err instanceof Error ? err.message : String(err);
-                this._log(`Chat operation failed: ${msg}`);
-            });
-    }
-
     public insertIntoInput(text: string): void { this._postMessage({ type: 'insertInput', text }); }
 
-    /** Forward this message to the sibling pane, if it is running. Nothing is sent for the user. */
-    public forwardMessage(text?: string, sourceMessageId?: string, history?: HistoryRef, body?: string): void {
-        // The message is the one whose text the pane just handed over: found in the array by that
-        // text, so role and content come from the record rather than from what the card shows.
-        const wanted = (text || '').trim();
-        const record = wanted
-            ? this._session.messages.slice().reverse().find(message => (message.text || '').trim() === wanted)
-            : undefined;
-        // A session-memory slice is not a transcript record: it arrives as its own body.
-        const content = record ? record.text : (body || '');
-        const role = record ? record.role : 'history';
-        if (!content || !this._mail) {
-            return;
-        }
-        const other = this._mail.presence.other();
-        if (!other) {
-            this._notices.info(t('otherPaneNotLive'));
-            return;
-        }
-        const sent = this._mail.outbox.send(
-            newEnvelope({
-                forwarderProfile: this._ownProfile(),
-                forwarderRole: this._id.role,
-                // The address, not the display name: a profile with a space is keyed by its
-                // sanitized form, and the recipient compares in that form.
-                toProfile: other.address,
-                body: content,
-                messages: [{
-                    role,
-                    content,
-                    sourceMessageId,
-                }],
-                sourceMessageId,
-                // A session-memory pick travels with its ref: the recipient draws the envelope.
-                history,
-            })
-        );
-        if (sent) {
-            this._notices.info(`Forwarded to ${other.profile}`);
-        }
-    }
-
-    /** A forwarded draft arrived: a card in the transcript, with two decisions on it. */
-    private _receivePeer(envelope: PaneMailEnvelope): void {
-        // The envelope now says which pane sent it; the old derivation stays for envelopes written
-        // before that field existed.
-        const forwarderRole: 'primary' | 'secondant' =
-            envelope.forwarderRole ?? (this._id.role === 'primary' ? 'secondant' : 'primary');
-        this._session.savePeerMessage(
-            {
-                id: envelope.id,
-                forwarderProfile: envelope.forwarderProfile,
-                forwarderHost: envelope.forwarderHost,
-                sourceMessageId: envelope.sourceMessageId,
-                forwarderRole,
-                peerMessages: envelope.messages,
-            },
-            envelope.body,
-            envelope.history
-        );
-        this._log(`Peer card received: ${envelope.id} (tab ${this._session.activeId})`);
-        this._postMessage({
-            type: 'addMessage',
-            role: 'peer',
-            text: envelope.body,
-            history: envelope.history,
-            peer: {
-                envelopeId: envelope.id,
-                forwarderProfile: envelope.forwarderProfile,
-                forwarderHost: envelope.forwarderHost,
-                sourceMessageId: envelope.sourceMessageId,
-                forwarderRole,
-                peerMessages: envelope.messages,
-            },
-            peerState: 'pending',
-            messages: envelope.messages,
-        });
-        this._schedulePeerExpiry(envelope.id);
-    }
-
-    /**
-     * A peer card is a question with two answers, and an unanswered one used to keep its buttons
-     * forever. It expires like a permission card once did: after this long the buttons go and the card
-     * reads as expired. The state lives in this tab's memory — a reload rebuilds the transcript
-     * from Hermes, where a local peer card does not exist, so there is nothing to persist.
-     */
-    private readonly _peerTimers = new Map<string, ReturnType<typeof setTimeout>>();
-
-    private _schedulePeerExpiry(envelopeId: string): void {
-        this._clearPeerTimer(envelopeId);
-        this._peerTimers.set(envelopeId, setTimeout(() => {
-            this._peerTimers.delete(envelopeId);
-            this._expirePeer(envelopeId);
-        }, PEER_CARD_TIMEOUT_MS));
-    }
-
-    private _clearPeerTimer(envelopeId: string): void {
-        const timer = this._peerTimers.get(envelopeId);
-        if (timer) {
-            clearTimeout(timer);
-            this._peerTimers.delete(envelopeId);
-        }
-    }
-
-    private _expirePeer(envelopeId: string): void {
-        const stored = this._session.messages.find(
-            m => m.role === 'peer' && m.peer?.envelopeId === envelopeId
-        );
-        if (!stored || stored.peerState === 'delivered') {
-            return;
-        }
-        this._session.setPeerState(envelopeId, 'expired');
-        this._mail?.inbox.acknowledge(envelopeId);
-        const note = t('peerForwardExpired', stored.peer?.forwarderProfile ?? '');
-        this._session.shortenPeerMessage(envelopeId, note);
-        this._postMessage({ type: 'peerActionResult', envelopeId, state: 'expired', text: note });
-        this._log(`Peer card expired unanswered: ${envelopeId}`);
-    }
-
-    /** A pane re-show or tab switch must not resurrect timed-out cards as buttons: sweep on restore. */
-    public expireStalePeers(): void {
-        const cutoff = Date.now() - PEER_CARD_TIMEOUT_MS;
-        for (const message of this._session.messages) {
-            const envelopeId = message.peer?.envelopeId;
-            if (message.role !== 'peer' || message.peerState !== 'pending' || !envelopeId) {
-                continue;
-            }
-            if ((message.timestamp || 0) > cutoff) {
-                continue;
-            }
-            this._expirePeer(envelopeId);
-        }
-    }
-
-    /** The pending peer cards in this tab, in arrival order: what one stack decision acts on. */
-    private _pendingPeers(): ChatMessage[] {
-        return this._session.messages.filter(
-            message => message.role === 'peer' && message.peerState === 'pending' && !!message.peer
-        );
+    /** Forward this message to the sibling pane or a party's inbox. Nothing is sent for the user. */
+    public forwardMessage(text?: string, sourceMessageId?: string, history?: HistoryRef, body?: string, to?: string): void {
+        this._peers.forwardMessage(text, sourceMessageId, history, body, to);
     }
 
     /** Deliver: the draft becomes the user's turn, tagged with where it came from. */
-    public deliverPeer(envelopeId: string): void {
-        const stored = this._session.messages.find(
-            m => m.role === 'peer' && m.peer?.envelopeId === envelopeId
-        );
-        this._clearPeerTimer(envelopeId);
-        if (!stored || !stored.peer || stored.peerState !== 'pending') {
-            // Already answered, or the record is gone: settle the card on screen instead of
-            // leaving buttons that do nothing when pressed.
-            this._postMessage({
-                type: 'peerActionResult',
-                envelopeId,
-                state: stored?.peerState === 'delivered' || stored?.peerState === 'dismissed'
-                    ? stored.peerState
-                    : 'expired',
-            });
-            return;
-        }
-        const state = peerStateAfter(stored.peerState, 'deliver') as 'delivered' | 'dismissed';
-        if (!this._session.setPeerState(envelopeId, state)) {
-            return;
-        }
-        this._mail?.inbox.acknowledge(envelopeId);
-        this._postMessage({ type: 'peerActionResult', envelopeId, state });
-        const turn = peerTurnBlock({
-            forwarderProfile: stored.peer.forwarderProfile,
-            forwarderHost: stored.peer.forwarderHost,
-            forwarderRole: stored.peer.forwarderRole,
-            sentBy: stored.peer.sentBy,
-            body: stored.text,
-            history: stored.history,
-            // A forward to our own profile is a handover, not a grant: no cross-profile note.
-            readerProfile: this._ownProfile(),
-        });
-        this._enqueueChatOp(() => this._handleUserMessage(turn));
-    }
+    public deliverPeer(envelopeId: string): void { this._peers.deliverPeer(envelopeId); }
 
     /** Dismiss: the card settles and nothing is sent to any agent. */
-    public dismissPeer(envelopeId: string): void {
-        this._clearPeerTimer(envelopeId);
-        const stored = this._session.messages.find(
-            m => m.role === 'peer' && m.peer?.envelopeId === envelopeId
-        );
-        const state = peerStateAfter('pending', 'dismiss') as 'delivered' | 'dismissed';
-        this._session.setPeerState(envelopeId, state);
-        this._mail?.inbox.acknowledge(envelopeId);
-        if (!stored) {
-            this._postMessage({ type: 'peerActionResult', envelopeId, state: 'expired' });
-            return;
-        }
-        if (stored.peerState === 'delivered') {
-            this._postMessage({ type: 'peerActionResult', envelopeId, state: 'delivered' });
-            return;
-        }
-        const note = t('peerForwardCancelled', stored.peer?.forwarderProfile ?? '');
-        this._session.shortenPeerMessage(envelopeId, note);
-        this._postMessage({ type: 'peerActionResult', envelopeId, state, text: note });
-    }
+    public dismissPeer(envelopeId: string): void { this._peers.dismissPeer(envelopeId); }
 
-    /**
-     * Deliver a whole stack: every pending card, in arrival order, as one turn.
-     *
-     * One turn, not N: they arrived as one queue on screen, and a stack answered with three
-     * separate sends would put three of the user's messages where the user pressed one button.
-     */
-    public deliverAllPeers(): void {
-        const pending = this._pendingPeers();
-        if (!pending.length) {
-            return;
-        }
-        const turn = peerTurnText(
-            pending.map(message => ({
-                forwarderProfile: message.peer!.forwarderProfile,
-                forwarderHost: message.peer!.forwarderHost,
-                forwarderRole: message.peer!.forwarderRole,
-                sentBy: message.peer!.sentBy,
-                body: message.text,
-                history: message.history,
-                readerProfile: this._ownProfile(),
-            }))
-        );
-        const settled = pending.filter(message => {
-            const id = message.peer!.envelopeId;
-            if (!this._session.setPeerState(id, 'delivered')) {
-                return false;
-            }
-            this._mail?.inbox.acknowledge(id);
-            this._postMessage({ type: 'peerActionResult', envelopeId: id, state: 'delivered' });
-            return true;
-        });
-        if (!settled.length) {
-            return;
-        }
-        this._enqueueChatOp(() => this._handleUserMessage(turn));
-    }
+    /** Deliver a whole stack: every pending card, in arrival order, as one turn. */
+    public deliverAllPeers(): void { this._peers.deliverAllPeers(); }
 
     /** Dismiss a whole stack: the same set, settled, and nothing sent. */
-    public dismissAllPeers(): void {
-        for (const message of this._pendingPeers()) {
-            const id = message.peer!.envelopeId;
-            if (!this._session.setPeerState(id, 'dismissed')) {
-                continue;
-            }
-            this._mail?.inbox.acknowledge(id);
-            this._postMessage({ type: 'peerActionResult', envelopeId: id, state: 'dismissed' });
-        }
-    }
+    public dismissAllPeers(): void { this._peers.dismissAllPeers(); }
 
     private _ownProfile(): string { return this._profiles.displayName || this._profiles.selectionId || ''; }
-
-    private _startPaneMail(): void {
-        const host = {
-            profile: () => this._ownProfile(),
-            onPeer: (envelope: PaneMailEnvelope) => this._receivePeer(envelope),
-            setOtherPaneLive: (live: boolean, profile: string) =>
-                this._postMessage({ type: 'setOtherPaneLive', live, profile }),
-            state: this._context.globalState,
-            log: (line: string) => this._log(line),
-        };
-        this._mail = {
-            outbox: new PaneMailOutbox(host),
-            inbox: new PaneMailInbox(host),
-            presence: new PaneMailPresence(host),
-        };
-        this._mail.inbox.start();
-        this._mail.presence.start();
-    }
 
     public openSettings(): void { void this._commands.openSettings(this._extensionId); }
 
@@ -1406,50 +890,11 @@ export class App implements vscode.WebviewViewProvider {
 
     public openFaq(): void { this._postMessage({ type: 'openFaq' }); }
 
-    public reloadSession(): void { void this._handleReloadSession(); }
+    public reloadSession(): void { this._reload.reloadSession(); }
 
-    public reloadExtension(): void { void this._handleReloadExtension(); }
+    public reloadExtension(): void { this._reload.reloadExtension(); }
 
-    public checkForUpdate(): void { void this._checkForUpdate(); }
-
-    private async _handleReloadSession(): Promise<void> {
-        this._log('Reload session requested');
-        this._quiesceTurn();
-
-        this._connection.drop();
-        this._models.reset();
-        this._connection.tokenUsage = null;
-        this._connection.postTokenUsage();
-
-        this._postMessage({ type: 'newChat' });
-        await this._connection.connect(this._profiles.selectionId || undefined);
-        this.expireStalePeers();
-        this._lifecycle.restoreMessages();
-    }
-
-    private async _handleReloadExtension(): Promise<void> {
-        this._log('Reload extension requested');
-        this._quiesceTurn();
-        await this._commands.reloadWindow();
-    }
-
-    /**
-     * Stop the turn in flight and put what it produced on disk. Both reload paths start here:
-     * the window reload and the session reload differ only in what they do next.
-     */
-    private _quiesceTurn(): void {
-        this._turn.sendEpoch++;
-        this._turn.flushThought();
-        this._turn.saveAssistantText();
-        this._turn.cancelPendingPermissions();
-        this._session.saveCurrent();
-        this._session.persistMessages();
-    }
-
-    private async _checkForUpdate(): Promise<void> {
-        this._log('Checking for extension updates');
-        await this._commands.checkForUpdate(this._extensionId);
-    }
+    public checkForUpdate(): void { void this._reload.checkForUpdate(); }
 
     public dispose(): void {
         this._turn.clearStallHint();
@@ -1459,10 +904,9 @@ export class App implements vscode.WebviewViewProvider {
         this._connection.dispose();
         this._surfaces.detachView();
         this._historyViewer.dispose();
-        this._mail?.inbox.dispose();
-        this._mail?.presence.dispose();
+        this._peers.dispose();
         this._output.dispose();
-        this._profileListeners.clear();
+        this._profileLink.dispose();
         this._presence.dispose();
         this._budget.dispose();
     }
