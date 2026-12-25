@@ -49,6 +49,27 @@ export interface PeerExchangeHost {
 /** How long an unanswered peer card keeps its buttons. Mirrors the permission-card timeout. */
 const PEER_CARD_TIMEOUT_MS = 120_000;
 
+/**
+ * The tip for another AI agent in this window, when that agent has no inbox yet.
+ *
+ * A proposal only: the agent asks the user, and the user's yes is what runs the script. Empty
+ * when there is nothing detected, or every detected surface already has its README.
+ */
+export function otherAgentTip(
+    script: string,
+    profile: string,
+    otherAgents: ReadonlyArray<string>,
+    parties: ReadonlyArray<string>,
+): string {
+    const without = otherAgents.find(name => !parties.some(party => party.toLowerCase() === name.toLowerCase()));
+    if (!without) {
+        return '';
+    }
+    return '\n' +
+        `This window also runs ${without}. If the user could use it, propose an inbox: ` +
+        `python3 ${script} "${without}" --to ${profile}`;
+}
+
 /** The inbox script, shipped in the installed copy: what the notice points an agent at. */
 const INBOX_SCRIPT = path.join('packaging', 'tools', 'create-inbox.py');
 
@@ -161,14 +182,15 @@ export class PeerExchange {
      * It begins with the blank line that separates it from the section above and is empty when the
      * installed root is unknown, so the caller can concatenate it without asking whether it is there.
      */
-    noticeLine(): string {
+    noticeLine(otherAgents: ReadonlyArray<string> = []): string {
         if (!this._extensionRoot) {
             return '';
         }
         const script = path.join(this._extensionRoot, INBOX_SCRIPT);
         return '\n\n' +
             `Inbox for an outside party: python3 ${script} <party> --to ${this._host.profile()}` +
-            ' — writes that party\'s README and never touches the log; Linux only.';
+            ' — writes that party\'s README and never touches the log; Linux only.' +
+            otherAgentTip(script, this._host.profile(), otherAgents, inboxParties().map(party => party.party));
     }
 
     /** The transcript was rebuilt (reload, tab switch): draw the open cards into the tab on screen. */

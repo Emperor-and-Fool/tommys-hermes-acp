@@ -1,8 +1,8 @@
 {
   "extension.displayName": "Tommys Hermes Secondant",
   "extension.description": "A second Hermes agent beside the first",
-  "viewsContainers.activitybar.title": "Secondant Chat",
-  "views.tommys2Chat.name": "Chat",
+  "viewsContainers.activitybar.title": "Tommy's Secondant",
+  "views.tommys2Chat.name": "chat",
   "commands.tommys2.toggleChatSurface.title": "Move Chat to Editor / Sidebar",
   "configuration.tommys2.chatSurface.description": "Where the chat conversation is rendered.",
   "configuration.tommys2.chatSurface.sidebar.description": "In the side bar (the view is the chat).",

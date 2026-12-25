@@ -187,7 +187,7 @@ Tommys Hermes ACP needs a working [Hermes](https://hermes-agent.nousresearch.com
 
 **AI engine (API key) → Hermes → Tommys Hermes ACP**
 
-1. Click the **Tommys Dev Chat** icon in the activity bar, or run **Hermes: Open Chat**.
+1. Click the **Tommy's Principal** icon in the activity bar, or run **Hermes: Open Chat**.
 2. On first connect the extension checks your Hermes version and offers a patch if it is needed.
 3. Wait for **Ready**, then type. **Enter** sends, **Shift+Enter** adds a line. Hermes ACP loads a session in full, so we animated the relatively long wait.
 4. `@` references a workspace file; click a path in a reply to open it in the editor.

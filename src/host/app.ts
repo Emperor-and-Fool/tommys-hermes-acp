@@ -129,7 +129,7 @@ export class App implements vscode.WebviewViewProvider {
                 this._session.sessionProfileId,
                 this._projects.currentId(),
                 tabId,
-                this._notes.notice(this._session.sessionProfileId) + this._peers.noticeLine())
+                this._notes.notice(this._session.sessionProfileId) + this._peers.noticeLine(this._env.otherAgentSurfaces()))
             : '',
         log: (line) => this._log(line),
         post: (msg) => this._postMessage(msg),

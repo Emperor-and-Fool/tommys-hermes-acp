@@ -17,6 +17,8 @@ export interface EditorEnv {
     extensionInfo(extensionId: string): EditorExtensionInfo;
     /** A channel in the Output panel, held by whoever writes to it. */
     outputChannel(name: string, id: string): EditorLog;
+    /** Other AI agent surfaces this window has: an installed agent extension, or a workspace marker. */
+    otherAgentSurfaces(): string[];
 }
 
 /** The text the user has selected: what "Send Selection to Hermes" hands over. */

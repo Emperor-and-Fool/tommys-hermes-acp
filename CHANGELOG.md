@@ -7,13 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [2.7.0] - 2026-12-25
+
 The inbox the two panes already traded drafts through is open to parties outside the editor — they
 write into it, the agent sees the card it always saw, and its answer comes back through the same
 forward button. An agent's `SOUL.md`, the file that is its personality, is now reachable from a
 folder of the user's own, beside the notes mirror and editable in place. Behind both, the file that
 wires the window together stopped being where the features live. And the rest is what the last
 release's gaps turned out to be: a store install deploy could not find, one folder named twice, and a
-test gate that ran yesterday's build.
+test gate that ran yesterday's build. A window that also runs another AI agent is told how to open
+a line to it, the two sidebar sections are named for their roles, and a reader's hold on the
+transcript now survives a turn starting.
 
 ### New
 
@@ -50,9 +56,26 @@ test gate that ran yesterday's build.
 - **The notes mirror's first question says it can be put off.** It now ends with "(You can always add
   this later through the ⋯ menu.)", in English and Simplified Chinese, so the one-button ask no
   longer reads as the only chance.
+- **A window that also runs another AI agent is tipped to open a line to it.** The session notice
+  already names the inbox command; when this window has Claude Code (or Copilot, Cline, Continue) —
+  an installed agent extension, or a `CLAUDE.md`/`.claude` in a workspace folder — and that party
+  has no inbox yet, one more line proposes it for that agent by name. A proposal only: the agent
+  asks the user, and the user's yes is what runs the script.
+
+### Changed
+
+- **The two sidebar sections are named for their roles.** `Tommys Dev Chat` reads **Tommy's
+  Principal** and `Secondant Chat` reads **Tommy's Secondant**, both with the view `chat`; the
+  extension display names still say Tommy. The old titles repeated the word "chat" twice
+  (`Tommys Dev Chat: Chat`) and named the primary after its development nickname.
 
 ### Fixed
 
+- **A turn starting no longer drops the reader's hold on the transcript.** The reader's decision to
+  stay higher up is now theirs until they come back or ask for "now": the status handler for a new
+  turn called `resetAutoScrollFollow()`, so the next scroll yanked the view to the bottom while the
+  agent wrote. A send of the user's own still resets the follow in the composer, and the jump-to-now
+  control still works; session-restore scrolling is untouched.
 - **The panel lists the conversations Hermes Desktop began.** The 0.23 patch's catalog read now
   covers the editor's threads *and* desktop chats, so a chat appears whichever surface started it;
   `session/list` keeps its own, narrower meaning for every other ACP client. Oneshot runs and cron
@@ -100,6 +123,12 @@ test gate that ran yesterday's build.
   compiler and by a live pass over both reloads and a history pick. The SOUL links do have their own
   (18 cases in `src/tests/suite/soulsLinks.test.ts`), and the picker they share with the notes is
   covered by the notes mirror's.
+- **The other-agent tip is a pure function with its own tests.** `otherAgentTip` in
+  `src/host/chat/peerExchange.ts` decides whether a line is owed and words it; the detection —
+  `otherAgentSurfaces` in `src/host/editor/env.ts`, behind the `EditorEnv` port — reads the
+  extensions and the workspace folders. `src/tests/suite/otherAgentTip.test.ts` has 4 cases
+  (named agent, no agent, an agent that already has an inbox, one of two skipped); the suite printed
+  **738 passing**, and `src/host/app.ts` stayed at 914 lines.
 
 ## [2.6.3] - 2026-11-26
 

@@ -1,7 +1,7 @@
 {
   "extension.displayName": "Tommys Hermes 副手",
   "extension.description": "与第一个并行的第二个 Hermes 代理",
-  "viewsContainers.activitybar.title": "副手对话",
+  "viewsContainers.activitybar.title": "Tommy's Secondant",
   "views.tommys2Chat.name": "聊天",
   "commands.tommys2.toggleChatSurface.title": "在编辑器/侧边栏中打开聊天",
   "configuration.tommys2.chatSurface.description": "聊天会话的显示位置。",

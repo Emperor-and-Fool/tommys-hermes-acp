@@ -1,4 +1,6 @@
 import * as vscode from 'vscode';
+import * as fs from 'fs';
+import * as path from 'path';
 import type { EditorEnv, EditorExtensionInfo, EditorSelection } from '../../shared/editor';
 
 /** The editor's own name, kept separate because the commands read it too. */
@@ -28,7 +30,52 @@ export function createEditorEnv(): EditorEnv {
         extensionInfo: (extensionId) => readExtensionInfo(extensionId),
 
         outputChannel: (name, id) => vscode.window.createOutputChannel(name, id),
+
+        otherAgentSurfaces,
     };
+}
+
+/** Agent extensions, by the id the editor reports: the name a tip calls them. */
+const OTHER_AGENT_EXTENSIONS: Readonly<Record<string, string>> = {
+    'anthropic.claude-code': 'Claude Code',
+    'github.copilot-chat': 'GitHub Copilot',
+    'saoudrizwan.claude-dev': 'Cline',
+    'continue.continue': 'Continue',
+};
+
+/** Workspace markers of an agent that need not be an extension installed here. */
+const OTHER_AGENT_MARKERS: Readonly<Record<string, string>> = {
+    'CLAUDE.md': 'Claude Code',
+    '.claude': 'Claude Code',
+};
+
+/**
+ * The other AI agents this window has: an installed agent extension, or a marker in a folder.
+ *
+ * Heuristic on purpose — a tip, never a decision: an installed extension may be unused and a
+ * marker may be stale, so the caller only ever proposes.
+ */
+function otherAgentSurfaces(): string[] {
+    const found: string[] = [];
+    const add = (name: string): void => {
+        if (!found.includes(name)) {
+            found.push(name);
+        }
+    };
+    for (const extension of vscode.extensions.all) {
+        const name = OTHER_AGENT_EXTENSIONS[String(extension.id).toLowerCase()];
+        if (name) {
+            add(name);
+        }
+    }
+    for (const folder of vscode.workspace.workspaceFolders ?? []) {
+        for (const [marker, name] of Object.entries(OTHER_AGENT_MARKERS)) {
+            if (fs.existsSync(path.join(folder.uri.fsPath, marker))) {
+                add(name);
+            }
+        }
+    }
+    return found;
 }
 
 /**
