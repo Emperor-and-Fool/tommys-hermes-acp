@@ -114,7 +114,7 @@ The extension uses three ACP methods that upstream Hermes does not ship yet:
 
 They come as patches, one set per Hermes version. All of them ship inside the extension, in its installed folder under `packaging/hermes-patches/`:
 
-- **Hermes 0.23.x** — `0003-acp-023x-session-catalog-hidden-title.patch`, on its own
+- **Hermes 0.23.x** — `0003-acp-023x-session-catalog-hidden-title.patch`, on its own; `0004-desktop-deeplink-voice-start.patch` is optional and Desktop-only: a `hermes://open/<session>?voice=1` link opens the session with its voice conversation
 - **Hermes 0.22.5 – 0.22.x** — `0001-acp-session-catalog-hidden-title.patch`, then `0002-acp-gateway-ext-methods.patch`
 - **Hermes 0.22.2 – 0.22.4** — `0001-acp-session-catalog-hidden-title.patch`
 
@@ -122,14 +122,14 @@ The extension reads your Hermes checkout at every connect. When the set is missi
 
 ```bash
 cd ~/.hermes/hermes-agent
-git apply --3way ~/.vscode-oss/extensions/emperorandfool.tommys-hermes-acp-2.6.*/packaging/hermes-patches/0003-acp-023x-session-catalog-hidden-title.patch
+git apply --3way ~/.vscode-oss/extensions/emperorandfool.tommys-hermes-acp-2.7.*/packaging/hermes-patches/0003-acp-023x-session-catalog-hidden-title.patch
 ```
 
 On Windows, in PowerShell as your normal user:
 
 ```powershell
 cd "$env:LOCALAPPDATA\hermes\hermes-agent"
-git apply --3way "$env:USERPROFILE\.vscode-oss\extensions\emperorandfool.tommys-hermes-acp-2.6.*\packaging\hermes-patches\0003-acp-023x-session-catalog-hidden-title.patch"
+git apply --3way "$env:USERPROFILE\.vscode-oss\extensions\emperorandfool.tommys-hermes-acp-2.7.*\packaging\hermes-patches\0003-acp-023x-session-catalog-hidden-title.patch"
 ```
 
 The extensions folder is `.vscode-oss` for VSCodium and `.vscode` for VS Code.
@@ -147,7 +147,7 @@ git status --short acp_adapter        # exactly two M lines: catalog.py and gate
 
 `hermes update` stashes local changes and asks afterwards whether to restore them. Either answer is fine: the extension checks the patch at the next connect.
 
-Every patch touches only `acp_adapter/` and only calls Hermes' own store methods; `packaging/hermes-patches/CHANGELOG.md` records each base and why 0.23 needs a set of its own.
+The catalog patches touch only `acp_adapter/` and only call Hermes' own store methods; the Desktop patch touches only the Desktop's renderer. `packaging/hermes-patches/CHANGELOG.md` records each base and why 0.23 needs a set of its own.
 
 _Tested on Ubuntu 24.04, and on Windows with Hermes 0.23.3 and `0003` applied._
 

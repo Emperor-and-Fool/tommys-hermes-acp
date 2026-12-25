@@ -61,6 +61,13 @@ transcript now survives a turn starting.
   an installed agent extension, or a `CLAUDE.md`/`.claude` in a workspace folder — and that party
   has no inbox yet, one more line proposes it for that agent by name. A proposal only: the agent
   asks the user, and the user's yes is what runs the script.
+- **Hermes patch `0004`: a Desktop deep link opens a session with its voice conversation.**
+  `hermes://open/<sessionId>?voice=1` navigates to the session and starts the voice conversation in
+  it — the same start the wake path makes — so one link shows a fresh message and opens the mic. It
+  changes only the Desktop's renderer and takes effect in a rebuilt Desktop
+  (`hermes desktop --build-only`); the Python side is untouched. Optional for 0.23.x, shipped
+  beside `0003`; the patch set's README and changelog name it, and record the open upstream pull
+  requests #160759 and #160767 since the freeze.
 
 ### Changed
 
